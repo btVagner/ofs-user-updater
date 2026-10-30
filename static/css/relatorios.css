@@ -315,7 +315,9 @@
   background: #252b34;
 }
 
-.resource-type-btn.active {
+.resource-type-btn.active,
+.resource-type-btn.active:hover,
+.resource-type-btn.active:focus-visible {
   background: linear-gradient(180deg, #1096ee 0%, #007fd1 100%);
   border-color: rgba(0, 170, 255, 0.22);
   color: #fff;
@@ -1360,4 +1362,21 @@ body[data-ofs-os-start-url] {
 .redes-summary-table th {
   color: #36414c;
   background: #efede7;
+}
+
+/* Comportamento da extração por tipos; aparência vem dos componentes acima. */
+.page-relatorio-eficiencia [hidden] { display: none !important; }
+.page-relatorio-eficiencia fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.page-relatorio-eficiencia .fields-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+}
+.page-relatorio-eficiencia .check-card { overflow-wrap: anywhere; }
+.page-relatorio-eficiencia #efficiencyStatus { margin-top: 24px; }
+.efficiency-report-page .toast-container { max-width: calc(100vw - 40px); }
+.efficiency-report-page .toast-msg { min-width: min(300px, calc(100vw - 40px)); max-width: 100%; }
+@media (max-width: 600px) {
+  body.efficiency-report-page { padding-left: var(--ofs-sidebar-collapsed-width); }
+  body.efficiency-report-page .sidebar-toggle { width: 44px; height: 44px; right: 0; top: 0; }
+  body.efficiency-report-page .sidebar-link { min-height: 44px; }
+  .page-relatorio-eficiencia .report-page-top { flex-direction: column; }
 }

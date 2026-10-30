@@ -1,0 +1,97 @@
+{% set page_css_files = ['css/relatorios.css'] %}
+{% include 'includes/head.html' %}
+<body class="efficiency-report-page" data-sidebar-mobile-collapse="true">
+    {% include 'includes/navbar.html' %}
+    <main class="page-relatorios page-relatorio-ofs-os page-relatorio-eficiencia fade-in" id="efficiencyReport"
+        data-start-url="{{ url_for('relatorios_eficiencia_iniciar') }}"
+        data-status-url="{{ url_for('relatorios_eficiencia_status', job_id='__JOB_ID__') }}"
+        data-download-url="{{ url_for('relatorios_eficiencia_download', job_id='__JOB_ID__') }}"
+        data-discard-url="{{ url_for('relatorios_eficiencia_descartar', job_id='__JOB_ID__') }}"
+        data-page-id="{{ page_id }}"
+        data-heartbeat-url="{{ url_for('relatorios_eficiencia_heartbeat', page_id=page_id) }}"
+        data-abandon-url="{{ url_for('relatorios_eficiencia_abandonar', page_id=page_id) }}"
+        data-csrf="{{ csrf_token }}" data-user-id="{{ session.usuario_id }}">
+        {% if fixture_preview %}<p class="report-status-box">PRÉVIA LOCAL — Dados fictícios. Nenhuma consulta ao OFS ou ao banco real.</p>{% endif %}
+        <div class="page-header-relatorios report-page-top">
+            <div class="page-header-copy">
+                <h2>Relatório Eficiencia Operacional</h2>
+                <p class="page-subtitle-relatorios">Extraia as atividades de Casa Cliente ou Redes no período escolhido. Todos os status são considerados, na Matriz VERO e em toda a hierarquia abaixo dela.</p>
+            </div>
+            <a href="{{ url_for('relatorios') }}" class="report-back-link">Voltar para relatórios</a>
+        </div>
+        <noscript><p class="error-msg">Ative o JavaScript para selecionar os tipos e acompanhar a extração.</p></noscript>
+        <div class="report-page-shell">
+        <form id="efficiencyForm">
+            <fieldset id="efficiencyFilters">
+                <div class="report-section">
+                    <div class="report-section-title-row"><h4>Período</h4></div>
+                    <div class="report-grid">
+                        <div><label for="dateFrom">De</label><input type="date" id="dateFrom" name="dateFrom" required></div>
+                        <div><label for="dateTo">Até</label><input type="date" id="dateTo" name="dateTo" required></div>
+                    </div>
+                </div>
+                <div class="report-section">
+                    <div class="report-section-title-row"><div>
+                        <h4>Tipos de atividade</h4>
+                        <p class="report-section-hint">Casa Cliente seleciona também B2B Helix. Os grupos ficam separados abaixo; marque ou desmarque cada tipo para extrair somente os que quiser.</p>
+                    </div></div>
+                    <div class="resource-type-tabs" role="group" aria-label="Seleção de tipos de atividade">
+                        <button type="button" class="resource-type-btn" data-scope="customer_home" aria-pressed="false">Selecionar Casa Cliente</button>
+                        <button type="button" class="resource-type-btn" data-scope="redes" aria-pressed="false">Selecionar Redes</button>
+                        <button type="button" class="btn-mini" id="clearActivityTypes">Limpar seleção</button>
+                    </div>
+                    <p id="selectionSummary" role="status">Escolha Casa Cliente ou Redes para começar.</p>
+                    {% for scope, config in scopes.items() %}
+                    <div data-types-scope="{{ scope }}" hidden>
+                        {% for group in config.groups %}
+                        <section class="activity-type-block" aria-labelledby="group-{{ group.category }}">
+                            <div class="activity-type-group-title"><strong id="group-{{ group.category }}">{{ group.label }}</strong></div>
+                        <div class="checkbox-grid fields-grid">
+                            {% for item in activity_types if item.category == group.category %}
+                            <label class="check-card"><input type="checkbox" name="activityTypes" value="{{ item.code }}"><span>{{ item.label }}</span></label>
+                            {% else %}
+                            <p class="empty-resources">Nenhum tipo de {{ group.label }} cadastrado. Verifique o cadastro de tipos de atividade.</p>
+                            {% endfor %}
+                        </div>
+                        </section>
+                        {% endfor %}
+                    </div>
+                    {% endfor %}
+                </div>
+                <section class="report-section" aria-labelledby="columnsTitle">
+                    <div class="report-section-title-row"><div>
+                        <h4 id="columnsTitle">Campos do XLSX</h4>
+                        <p id="columnSummary" class="report-section-hint">As colunas aparecem automaticamente ao escolher a modalidade.</p>
+                    </div>
+                        <div class="mini-actions">
+                            <button type="button" class="btn-mini" id="selectAllEfficiencyFields">Selecionar tudo</button>
+                            <button type="button" class="btn-mini" id="clearEfficiencyFields">Desmarcar tudo</button>
+                        </div>
+                    </div>
+                    {% for scope, fields in fields_by_scope.items() %}
+                    <div class="checkbox-grid fields-grid" data-fields-scope="{{ scope }}" role="list" hidden>
+                        {% for field in fields %}<label class="check-card" data-field-key="{{ field.key }}" role="listitem"><input type="checkbox" name="fields" value="{{ field.key }}" checked><span>{{ field.xlsx_header }}</span></label>{% endfor %}
+                    </div>
+                    {% endfor %}
+                </section>
+                <div class="report-page-actions mini-actions">
+                    <button type="submit" class="btn-primary" id="startEfficiencyReport" disabled>Iniciar extração</button>
+                    <span class="report-section-hint">Ao sair ou recarregar esta tela, a extração será descartada.</span>
+                </div>
+            </fieldset>
+        </form>
+        <section class="report-status-box" id="efficiencyStatus" aria-labelledby="jobTitle" hidden>
+            <h4 id="jobTitle">Acompanhamento da extração</h4>
+            <p id="jobPhase" role="status" aria-live="polite"></p>
+            <p id="jobRows"></p>
+            <p id="jobContext"></p>
+            <div class="mini-actions">
+                <button type="button" class="btn-secondary" id="retryEfficiencyStatus" hidden>Consultar andamento novamente</button>
+            </div>
+        </section>
+        <p id="efficiencyError" class="error-msg" role="alert" hidden></p>
+        </div>
+    </main>
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+    <script defer src="{{ url_for('static', filename='js/relatorios_eficiencia_operacional.js', v=asset_version) }}"></script>
+    {% include 'includes/footer.html' %}

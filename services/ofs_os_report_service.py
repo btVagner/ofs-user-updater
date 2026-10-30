@@ -690,10 +690,13 @@ def _append_write_only_row(
     styles: dict,
     *,
     is_header: bool = False,
+    literal_strings: bool = False,
 ):
     cells = []
     for value in values:
         cell = WriteOnlyCell(ws, value=value)
+        if literal_strings and isinstance(value, str):
+            cell.data_type = "s"
         cell.border = styles["border"]
 
         if is_header:
@@ -1807,6 +1810,10 @@ def _fetch_activities(
     job_id: str,
     status_payload: dict,
     spool_path: str,
+    *,
+    activity_types_only: bool = False,
+    check_active=None,
+    resource_root: str = None,
 ) -> dict:
     url = f"{client.base_url}/activities/"
     headers = {"Accept": "application/json"}
@@ -1823,13 +1830,17 @@ def _fetch_activities(
         if required_field not in api_fields:
             api_fields.append(required_field)
 
-    resources_param = ",".join(config["resources"])
-    status_query = _build_or_equals_query("status", config["statuses"])
     activity_type_query = _build_or_equals_query("activityType", config["activity_types"])
 
     # IMPORTANTE:
     # O OFS deve receber apenas UM parâmetro q contendo a expressão completa.
-    combined_query = f"{status_query} and {activity_type_query}"
+    if activity_types_only:
+        if not resource_root:
+            raise ValueError("Informe a raiz de abrangência exigida pelo OFS.")
+        combined_query = activity_type_query
+    else:
+        status_query = _build_or_equals_query("status", config["statuses"])
+        combined_query = f"{status_query} and {activity_type_query}"
 
     resource_name_map = _load_resource_name_map()
     resource_status_map = (
@@ -1883,15 +1894,23 @@ def _fetch_activities(
             day_raw_count = 0
 
             while True:
+                if check_active:
+                    check_active()
                 params = [
                     ("dateFrom", day),
                     ("dateTo", day),
-                    ("resources", resources_param),
                     ("q", combined_query),
                     ("fields", ",".join(api_fields)),
                     ("limit", str(API_LIMIT)),
                     ("offset", str(offset)),
                 ]
+                if activity_types_only:
+                    # The API requires a resource scope. The new report uses the
+                    # whole authorized root hierarchy, with no technician/status filter.
+                    params.extend((("resources", resource_root), ("includeChildren", "all"),
+                                   ("includeNonScheduled", "false")))
+                else:
+                    params.insert(2, ("resources", ",".join(config["resources"])))
 
                 status_payload.update({
                     "status": "running",
@@ -1921,14 +1940,28 @@ def _fetch_activities(
                 resp.raise_for_status()
 
                 data = resp.json()
+                if activity_types_only and (
+                    not isinstance(data, dict)
+                    or not isinstance(data.get("items"), list)
+                    or ("hasMore" in data and not isinstance(data["hasMore"], bool))
+                ):
+                    raise RuntimeError("Resposta de paginação inválida do OFS; a extração não foi concluída.")
                 items = _normalize_items_payload(data)
 
                 returned_count = len(items)
                 day_raw_count += returned_count
                 total_raw_rows += returned_count
                 total_pages_processed += 1
+                rows_before_page = row_count
 
                 for item in items:
+                    if activity_types_only and (
+                        not isinstance(item, dict)
+                        or item.get("activityType") not in config["activity_types"]
+                        or item.get("date") != day
+                        or not str(item.get("activityId") or "").strip()
+                    ):
+                        raise RuntimeError("OFS retornou uma atividade fora do filtro ou sem identificação; a extração foi interrompida.")
                     activity_id = str(item.get("activityId") or "").strip()
 
                     if activity_id:
@@ -1990,6 +2023,10 @@ def _fetch_activities(
                         f"A API informou hasMore=true para o dia {day}, mas não retornou itens. "
                         "A consulta pode estar pesada demais ou excedendo o tempo limite do OFS."
                     )
+
+                if activity_types_only and row_count == rows_before_page and returned_count:
+                    # Avoid looping forever if the remote endpoint ignores offset.
+                    raise RuntimeError("A paginação do OFS repetiu atividades sem avançar; a extração foi interrompida.")
 
                 offset += returned_count
                 page += 1
@@ -2119,6 +2156,8 @@ def _build_xlsx(
     output_path: str,
     column_widths: List[int],
     report_type: str = "ofs_os",
+    *,
+    literal_strings: bool = False,
 ):
     wb = Workbook(write_only=True)
     ws = wb.create_sheet(title="Relatório OS OFS")
@@ -2130,7 +2169,7 @@ def _build_xlsx(
     _append_write_only_row(ws, headers, styles, is_header=True)
 
     for row_values in _iter_spooled_rows(spool_path):
-        _append_write_only_row(ws, row_values, styles)
+        _append_write_only_row(ws, row_values, styles, literal_strings=literal_strings)
 
     wb.save(output_path)
 

@@ -26,6 +26,7 @@
         {% endwith %}
 
         <div class="reports-button-grid">
+            {% if has_perm('relatorios.acessar') %}
             <div class="report-entry-card">
                 <div class="report-entry-copy">
                     <span class="report-entry-badge">OFS</span>
@@ -40,6 +41,19 @@
                     Abrir extração
                 </a>
             </div>
+            {% endif %}
+
+            {% if has_perm('relatorios.eficiencia_operacional') %}
+            <div class="report-entry-card">
+                <div class="report-entry-copy">
+                    <span class="report-entry-badge">Operação</span>
+                    <h3>Relatório Eficiencia Operacional</h3>
+                    <p>Selecione Casa Cliente ou Redes e extraia por tipos de atividade,
+                        com todos os status e colunas ajustadas à modalidade.</p>
+                </div>
+                <a href="{{ url_for('relatorios_eficiencia_page') }}" class="report-main-btn">Abrir Eficiência Operacional</a>
+            </div>
+            {% endif %}
 
             {% if has_perm('relatorios.termometro_acessar') %}
             <div class="report-entry-card">

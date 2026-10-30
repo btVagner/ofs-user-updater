@@ -43,7 +43,15 @@
   document.documentElement.classList.toggle('sidebar-collapsed', initialCollapsed);
 
   document.addEventListener('DOMContentLoaded', () => {
-    setCollapsed(initialCollapsed);
+    const mobileDefault = document.body.dataset.sidebarMobileCollapse === 'true';
+    const smallScreen = window.matchMedia('(max-width: 600px)');
+    setCollapsed(initialCollapsed || (mobileDefault && smallScreen.matches));
+    if (mobileDefault) {
+      // A page can opt into a usable mobile default without changing the saved preference.
+      smallScreen.addEventListener('change', (event) => {
+        if (event.matches) setCollapsed(true);
+      });
+    }
 
     const toggle = document.querySelector('[data-sidebar-toggle]');
     if (!toggle) return;

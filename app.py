@@ -68,4 +68,8 @@ app.jinja_env.globals.update(
 
 
 if __name__ == "__main__":
+    # The direct local runner should pick up template edits without mixing old
+    # cached HTML with freshly served JavaScript. Debug mode remains disabled.
+    app.config["TEMPLATES_AUTO_RELOAD"] = True
+    app.jinja_env.auto_reload = True
     app.run(host="0.0.0.0", port=5000)

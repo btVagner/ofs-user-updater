@@ -5,6 +5,7 @@ from flask import render_template, request, jsonify, send_file, flash, redirect,
 
 from core.auth import login_required, perm_required, current_actor, has_perm
 from database.audit import audit_log
+from routes.ofs_efficiency_report_routes import init_app as init_efficiency_report
 from services.ofs_os_report_service import (
     RESOURCE_TYPES,
     STATUS_OPTIONS,
@@ -28,6 +29,7 @@ from services.ofs_os_report_service import (
 
 
 def init_app(app):
+    init_efficiency_report(app)
     def _resource_sync_base_dir():
         return os.path.join(app.instance_path, "reports", "ofs_resources_sync")
 
@@ -41,7 +43,7 @@ def init_app(app):
         return os.path.join(app.instance_path, "reports", "termometro_cliente")
     @app.route("/relatorios", methods=["GET"])
     @login_required
-    @perm_required("relatorios.acessar")
+    @perm_required("relatorios.acessar", "relatorios.eficiencia_operacional")
     def relatorios():
         """
         Central leve de relatórios.

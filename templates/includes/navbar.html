@@ -50,9 +50,9 @@
         <span class="sidebar-text">Menu</span>
       </a>
 
-      {% if has_perm('relatorios.acessar') %}
+      {% if has_perm('relatorios.acessar') or has_perm('relatorios.eficiencia_operacional') %}
       <a href="{{ url_for('relatorios') }}"
-        class="sidebar-link {% if request.endpoint in ['relatorios', 'relatorios_ofs_os_page'] %}active{% endif %}">
+        class="sidebar-link {% if request.endpoint in ['relatorios', 'relatorios_ofs_os_page', 'relatorios_eficiencia_page'] %}active{% endif %}">
         {{ sidebar_icon('M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6') }}
         <span class="sidebar-text">Relatórios</span>
       </a>
