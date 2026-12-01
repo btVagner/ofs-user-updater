@@ -27,10 +27,12 @@ def create_fixture_app():
         for j in range(3 if i < 4 else 2):
             rows.append(dict(activityId=f'{i}-{j}', customerNumber=f'{i:07}', apptNumber=f'OS{i}{j}-A',
                 XA_ORG_SYS='NG', date=(operational_today()+timedelta(days=j if i==0 else 0)).isoformat(), activityType='MAN' if i % 2 and j else 'INST',
-                status='pending', recordType='regular', resourceId='TEC-ALT' if i==0 and j==1 else f'TEC-{i}',
+                status='started' if i==0 and j==1 else 'pending', recordType='regular', resourceId='TEC-ALT' if i==0 and j==1 else f'TEC-{i}',
+                area='Sudeste / São Paulo' if i==0 and j==1 else 'Minas Gerais / Centro',
                 stateProvince='' if i==36 else 'RS' if j==1 else 'MG', timeSlot='08:00-12:00' if j==0 else '13:00-18:00'))
     for j in range(2):
-        rows.append({**rows[j], 'customerNumber':'<img src=x onerror=alert(1)>', 'activityId':f'XSS{j}'})
+        rows.append({**rows[j], 'customerNumber':'<img src=x onerror=alert(1)>', 'activityId':f'XSS{j}',
+                     'apptNumber':f'XSS{j}-A', 'resourceId':'TEC-XSS', 'area':'Minas Gerais / Centro', 'status':'pending'})
     rows.append({**rows[0], 'apptNumber':'OS00-B', 'activityId':'LINKED-0'})
     rows.append(dict(rows[0]))  # Exact duplicate must not inflate activity totals.
     now = datetime.now(timezone.utc).isoformat()
@@ -38,6 +40,7 @@ def create_fixture_app():
         def read(self):
             payload = analyze(rows, operational_today())
             payload['regional_source'] = 'activity.stateProvince'
+            payload['area_source'] = 'resource_hierarchy'
             return dict(run={'id':1,'status':'succeeded'}, payload=payload,
                         published_at=now, snapshot_run_id=1, remaining_seconds=0, stale=False)
         def request_refresh(self, actor):

@@ -8,14 +8,13 @@
 .repeated-orders .ro-purple {border-color:var(--om-violet)}
 .repeated-orders .ro-red {border-color:var(--om-danger)}
 .repeated-orders .ro-yellow {border-color:#d5aa35}
-.ro-filters {display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;padding:18px 20px;margin-bottom:10px}
-.ro-filters label,.ro-type-filter {display:grid;gap:6px;font-size:.77rem;font-weight:800;min-width:0}
-.ro-filters label {flex:0 1 230px}
-.ro-type-filter {flex:1 1 230px}
-.ro-filters input {width:100%;min-width:0}
 .ro-filter-buttons {min-width:0}
 .ro-state-filter .ro-filter-buttons {flex:1}
-.ro-results #ro-count {color:var(--om-muted);font-size:.7rem;text-align:right}
+.ro-results {overflow:visible}
+.ro-results > header {position:relative;z-index:3}
+.ro-results .om-bucket-filter summary span {min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ro-results .om-bucket-menu label span {overflow-wrap:anywhere}
+.ro-results .om-table-tools > input {min-width:0}
 #ro-list {padding:10px 12px 5px}
 #ro-list>p {padding:20px 10px;text-align:center;color:var(--om-muted);font-size:.78rem}
 .ro-case {margin-bottom:5px;padding:7px 12px}
@@ -43,12 +42,9 @@
 .ro-notes p {color:var(--om-muted);font-size:.77rem;line-height:1.55;overflow-wrap:anywhere}
 @media(max-width:900px) {
   .ro-header-actions {width:100%;justify-content:flex-start}
-  .ro-results #ro-count {text-align:left}
   .ro-state-filter .ro-filter-buttons {width:100%;flex-basis:auto}
 }
 @media(max-width:620px) {
-  .ro-filters {padding:14px;gap:12px}
-  .ro-filters label,.ro-type-filter {flex-basis:100%}
   #ro-list {padding:8px 8px 3px}
   .ro-case {padding:7px 9px}
   .repeated-orders .ro-pagination {flex-direction:row}

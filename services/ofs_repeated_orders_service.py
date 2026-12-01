@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from math import ceil
 
-from services.ofs_operational_monitor_service import NON_OS_RECORD_TYPES, NON_OS_TYPES, _is_withdrawal
-from services.ofs_technician_operational_service import operational_today, sanitize_operational_error
+from services.ofs_operational_monitor_service import NON_OS_RECORD_TYPES, NON_OS_TYPES, _area_for, _is_withdrawal
+from services.ofs_technician_operational_service import OperationalAPIError, operational_today, sanitize_operational_error
 
 VIEW_PERMISSION = "ofs.os_repetidas.visualizar"
 REFRESH_PERMISSION = "ofs.os_repetidas.atualizar"
@@ -113,6 +113,8 @@ def analyze(activities, start: date, allowed_resources=None):
             continue
         seen[row["activityId"]] = dict(row)
         row["regional"] = normalize_state(row["stateProvince"])
+        if "area" in raw:
+            row["area"] = text(raw["area"])
         missing = False
         for field, counter in (("customerNumber", "missing_contract"), ("apptNumber", "missing_appt"),
                                ("activityType", "missing_type")):
@@ -202,11 +204,18 @@ def collect(api, start, root, progress, limit=1000, max_pages=10000):
 
 def collect_scope(api, progress=lambda: None, max_pages=1000, metrics=None):
     """Fresh descendants, read-only. Do not rely on an old local hierarchy."""
-    ids, offset, total, missing_ids = {ROOT_RESOURCE_ID}, 0, None, 0
+    hierarchy, offset, total, missing_ids = {ROOT_RESOURCE_ID: None}, 0, None, 0
+    params = {"fields": "resourceId,parentResourceId,name,resourceType", "limit": 100}
     for page in range(max_pages):
-        payload = api._request("GET", "resources/02/descendants", params={
-            "fields": "resourceId", "limit": 100, "offset": offset,
-        })
+        params["offset"] = offset
+        try:
+            payload = api._request("GET", "resources/02/descendants", params=params)
+        except OperationalAPIError as exc:
+            if page != 0 or exc.status_code not in {400, 409}:
+                raise
+            # Match the hierarchy sync fallback for tenants that reject a fields projection.
+            del params["fields"]
+            payload = api._request("GET", "resources/02/descendants", params=params)
         items, reported_total = payload.get("items"), payload.get("totalResults")
         if (not isinstance(items, list) or type(reported_total) is not int or reported_total < 0
                 or any(not isinstance(item, dict) for item in items)):
@@ -220,15 +229,20 @@ def collect_scope(api, progress=lambda: None, max_pages=1000, metrics=None):
             if not resource_id:
                 missing_ids += 1
                 continue
-            if resource_id in ids and resource_id != ROOT_RESOURCE_ID:
+            if resource_id in hierarchy and resource_id != ROOT_RESOURCE_ID:
                 raise RepeatedOrdersError("Hierarquia 02 contém recurso duplicado; tente nova coleta.")
-            ids.add(resource_id)
+            hierarchy[resource_id] = {
+                "resource_id": resource_id,
+                "parent_resource_id": text(item.get("parentResourceId")),
+                "resource_name": text(item.get("name")),
+                "resource_type": text(item.get("resourceType")),
+            }
         offset += len(items)
         if metrics is not None:
             metrics.update(received=offset, missing_external_id=missing_ids, pages=page + 1)
         progress()
         if offset == total:
-            return ids
+            return hierarchy
         if not items or offset > total:
             raise RepeatedOrdersError("Hierarquia 02 incompleta; resultado não publicado.")
     raise RepeatedOrdersError("Limite de páginas da hierarquia excedido; resultado não publicado.")
@@ -434,6 +448,15 @@ def run_worker_once(repository=None, api_factory=None):
             canonical, reconciliation = reconcile_duplicates(
                 api, rows, lambda: repository.progress(conn, cur, run_id, *counts))
             payload = analyze(canonical, start, allowed_resources=resources)
+            areas = {}
+            for contract in payload["contracts"]:
+                for order in contract["orders"]:
+                    for activity in order["activities"]:
+                        resource_id = activity["resourceId"]
+                        if resource_id not in areas:
+                            areas[resource_id] = _area_for(resource_id, resources)
+                        activity["area"] = areas[resource_id]
+            payload["area_source"] = "resource_hierarchy"
             payload["regional_source"] = "activity.stateProvince"
             payload["received"] = len(rows)
             payload["diagnostics"]["duplicate_activity"] += reconciliation["duplicate_activity"]

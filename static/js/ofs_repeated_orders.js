@@ -8,9 +8,15 @@
   const diagLabels = {missing_contract: 'Sem contrato', missing_appt: 'Sem número de OS', missing_type: 'Sem tipo', invalid_date: 'Data inválida', outside_window: 'Fora da janela', non_os: 'Não são OS', withdrawal: 'Retirada excluída', outside_hierarchy: 'Fora da hierarquia 02', missing_resource: 'Sem recurso', excluded_status: 'Status desconsiderado', excluded_status_from_previous_mesh: 'Status desconsiderado na malha anterior', duplicate_activity: 'Atividades duplicadas removidas', duplicate_os: 'Registros da mesma OS consolidados', reconciled_activity: 'Atividades reconciliadas'};
   let state = null, page = 0, submitting = false;
   let pendingRefreshId = null, pollTimer;
-  const selectedSeverities = new Set(), selectedTypes = new Set(), selectedRegionals = new Set();
+  const selectedSeverities = new Set(), selectedRegionals = new Set();
   const regional = activity => state?.payload?.regional_source === 'activity.stateProvince' ? activity.regional || 'Sem estado' : 'Sem estado';
   const activities = row => row.orders.flatMap(order => order.activities);
+  const searchText = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const filters = [
+    {id: 'buckets', all: 'Todos os buckets', count: 'buckets selecionados', value: activity => activity.area, explicit: true},
+    {id: 'types', all: 'Todos os tipos', none: 'Nenhum tipo', count: 'tipos selecionados', value: activity => activity.activityType.toUpperCase()},
+    {id: 'statuses', all: 'Todos os status', none: 'Nenhum status', count: 'status selecionados', value: activity => activity.status.toLowerCase()}
+  ].map(filter => ({...filter, values: new Set()}));
   const pageSize = 30;
   function el(tag, value, className) {
     const node = document.createElement(tag);
@@ -24,21 +30,53 @@
     for (const row of contracts) for (const order of row.orders) for (const activity of order.activities) ids.add(activity.activityId);
     return ids.size;
   }
-  function renderTypeButtons() {
-    const types = [...new Set((state?.payload?.contracts || []).flatMap(row => row.types))].sort();
-    for (const selected of selectedTypes) if (!types.includes(selected)) selectedTypes.delete(selected);
-    get('types').replaceChildren(...['', ...types].map(type => {
-      const button = el('button', type || 'Todos', 'ro-filter-button');
-      button.type = 'button';
-      button.dataset.type = type;
-      button.addEventListener('click', () => {
-        if (!type) selectedTypes.clear();
-        else if (selectedTypes.has(type)) selectedTypes.delete(type);
-        else selectedTypes.add(type);
-        page = 0; render();
-      });
-      return button;
-    }));
+  function syncFilter(filter) {
+    const [all, ...choices] = get(filter.id).querySelectorAll('input');
+    const summary = get(`${filter.id}-summary`).firstElementChild;
+    if (!all) { summary.textContent = filter.all; return; }
+    const selected = [];
+    for (const input of choices) {
+      input.checked = filter.explicit === true ? filter.values.has(input.value) : !filter.values.has(input.value);
+      if (input.checked) selected.push(input.value);
+    }
+    all.checked = !filter.values.size;
+    all.indeterminate = !all.checked && selected.length > 0 && selected.length < choices.length;
+    summary.textContent = all.checked ? filter.all : selected.length === 0 ? filter.none
+      : selected.length === 1 ? selected[0] : `${selected.length} ${filter.count}`;
+  }
+  function renderActivityFilters() {
+    const payload = state?.payload;
+    const rows = (payload?.contracts || []).flatMap(activities);
+    for (const filter of filters) {
+      const options = [...new Set(rows.map(filter.value).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+      for (const value of filter.values) if (!options.includes(value)) filter.values.delete(value);
+      const container = get(filter.id);
+      if (!options.length) {
+        const message = filter.explicit && payload && !payload.area_source
+          ? 'Atualize a análise para carregar os buckets.' : 'Nenhuma opção na análise atual.';
+        container.replaceChildren(el('p', message));
+      } else {
+        container.replaceChildren(...['', ...options].map(value => {
+          const label = el('label', undefined, value ? '' : 'om-bucket-all');
+          const input = el('input');
+          input.type = 'checkbox';
+          input.value = value;
+          input.addEventListener('change', () => {
+            if (!value) {
+              filter.values.clear();
+              if (!filter.explicit && !input.checked) options.forEach(option => filter.values.add(option));
+            } else if (input.checked === Boolean(filter.explicit)) filter.values.add(value);
+            else filter.values.delete(value);
+            syncFilter(filter);
+            page = 0;
+            render();
+          });
+          label.append(input, el('span', value || filter.all));
+          return label;
+        }));
+      }
+      syncFilter(filter);
+    }
   }
   function updateRefreshState() {
     const run = state?.run;
@@ -92,24 +130,25 @@
       button.setAttribute('aria-pressed', String(selectedSeverities.has(severity)));
       button.classList.toggle('is-active', selectedSeverities.has(severity));
     }
-    for (const button of get('types').querySelectorAll('button')) {
-      const active = button.dataset.type ? selectedTypes.has(button.dataset.type) : selectedTypes.size === 0;
-      button.setAttribute('aria-pressed', String(active));
-      button.classList.toggle('is-active', active);
-    }
     for (const button of get('regionals').querySelectorAll('button[data-regional]')) {
       const active = button.dataset.regional ? selectedRegionals.has(button.dataset.regional) : selectedRegionals.size === 0;
       button.setAttribute('aria-pressed', String(active));
       button.classList.toggle('is-active', active);
     }
-    const needle = get('contract').value.trim().toLowerCase();
-    const allSelected = !needle && !selectedSeverities.size && !selectedTypes.size && !selectedRegionals.size;
+    const needle = searchText(get('contract').value.trim());
+    const allSelected = !needle && !selectedSeverities.size && !selectedRegionals.size && filters.every(filter => !filter.values.size);
     get('total').setAttribute('aria-pressed', String(allSelected));
     get('total').classList.toggle('is-active', allSelected);
-    const rows = contracts.filter(row => row.contract.toLowerCase().includes(needle) &&
-      (!selectedSeverities.size || selectedSeverities.has(row.severity)) &&
-      (!selectedTypes.size || row.types.some(type => selectedTypes.has(type))) &&
-      (!selectedRegionals.size || activities(row).some(activity => selectedRegionals.has(regional(activity)))));
+    const rows = contracts.filter(row => {
+      if (selectedSeverities.size && !selectedSeverities.has(row.severity)) return false;
+      const contractMatches = searchText(row.contract).includes(needle);
+      return activities(row).some(activity => {
+        if (selectedRegionals.size && !selectedRegionals.has(regional(activity))) return false;
+        if (!contractMatches && ![activity.apptNumber, activity.activityId, activity.resourceId, activity.area]
+          .some(value => searchText(value).includes(needle))) return false;
+        return filters.every(filter => !filter.values.size || filter.values.has(filter.value(activity)) === Boolean(filter.explicit));
+      });
+    });
     const pages = Math.max(1, Math.ceil(rows.length / pageSize));
     page = Math.min(page, pages - 1);
     get('count').textContent = `${rows.length} contratos · ${activityCount(rows)} atividades`;
@@ -135,12 +174,12 @@
         if (!detail.open || detail.children.length > 1) return;
         const wrap = el('div', undefined, 'ro-table-wrap'), table = el('table');
         const head = el('thead'), tr = el('tr');
-        for (const label of ['OS / grupo', 'Origem', 'Número da OS', 'Atividade', 'Tipo', 'Date', 'Status', 'ResourceId', 'Estado', 'timeSlot']) tr.append(el('th', label));
+        for (const label of ['OS / grupo', 'Origem', 'Número da OS', 'Atividade', 'Tipo', 'Date', 'Status', 'ResourceId', 'Estado', 'timeSlot', 'Área / bucket']) tr.append(el('th', label));
         head.append(tr);
         const body = el('tbody');
         for (const order of row.orders) for (const activity of order.activities) {
           const line = el('tr');
-          for (const value of [order.key, order.origin, activity.apptNumber, activity.activityId, activity.activityType, activity.date, activity.status, activity.resourceId, regional(activity), activity.timeSlot]) line.append(el('td', value || '—'));
+          for (const value of [order.key, order.origin, activity.apptNumber, activity.activityId, activity.activityType, activity.date, activity.status, activity.resourceId, regional(activity), activity.timeSlot, activity.area]) line.append(el('td', value || '—'));
           body.append(line);
         }
         table.append(head, body); wrap.append(table); detail.append(wrap);
@@ -162,7 +201,7 @@
       state = body.data;
       if (pendingRefreshId !== null && state.run?.id >= pendingRefreshId) pendingRefreshId = null;
       if (state.snapshot_run_id !== previous || JSON.stringify(state.payload?.allowed_statuses) !== previousStatuses || state.payload?.regional_source !== previousRegionalSource) {
-        renderTypeButtons();
+        renderActivityFilters();
         renderRegionalButtons();
       }
       render();
@@ -180,6 +219,16 @@
     finally {submitting = false; updateRefreshState(); schedulePoll();}
   });
   get('contract').addEventListener('input', () => {page = 0; render();});
+  const filterMenus = [...root.querySelectorAll('[data-ro-filter]')];
+  document.addEventListener('click', event => {
+    for (const menu of filterMenus) if (!menu.contains(event.target)) menu.open = false;
+  });
+  for (const menu of filterMenus) menu.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.open) {
+      menu.open = false;
+      menu.querySelector('summary').focus();
+    }
+  });
   for (const button of root.querySelectorAll('[data-severity]')) button.addEventListener('click', () => {
     const severity = button.dataset.severity;
     if (selectedSeverities.has(severity)) selectedSeverities.delete(severity);
@@ -187,11 +236,13 @@
     page = 0; render();
   });
   get('total').addEventListener('click', () => {
-    selectedSeverities.clear(); selectedTypes.clear(); selectedRegionals.clear(); get('contract').value = ''; page = 0; render();
+    selectedSeverities.clear(); selectedRegionals.clear();
+    for (const filter of filters) { filter.values.clear(); syncFilter(filter); }
+    get('contract').value = ''; page = 0; render();
   });
   get('prev').addEventListener('click', () => {page--; render();});
   get('next').addEventListener('click', () => {page++; render();});
-  renderTypeButtons();
+  renderActivityFilters();
   renderRegionalButtons();
   function schedulePoll() {
     clearTimeout(pollTimer);

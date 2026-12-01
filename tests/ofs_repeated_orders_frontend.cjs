@@ -31,7 +31,7 @@ const {chromium} = require('playwright');
     assert.ok(!(await page.locator('.ro-case summary').first().textContent()).includes('Date'));
     assert.ok(!(await page.locator('.ro-case summary').first().textContent()).includes('ResourceId'));
     assert.ok((await page.locator('.ro-case').first().boundingBox()).height <= 40, 'Collapsed row is not compact');
-    assert.ok(await page.locator('#repeated-orders').evaluate(root => [...root.querySelectorAll('button,input,details,.om-card,.om-table-card')].every(node => parseFloat(getComputedStyle(node).borderRadius)>0)), 'Monitor rounding must be preserved');
+    assert.ok(await page.locator('#repeated-orders').evaluate(root => [...root.querySelectorAll('button,input[type="search"],details,.om-card,.om-table-card')].every(node => parseFloat(getComputedStyle(node).borderRadius)>0)), 'Monitor rounding must be preserved');
     // Compare after the Monitor's selection transition has completed.
     await page.locator('#ro-total').evaluate(card => card.getAnimations().forEach(animation => animation.finish()));
     const cardComparison = await page.locator('#ro-total').evaluate(card => {
@@ -57,6 +57,7 @@ const {chromium} = require('playwright');
       assert.equal(await tableRows.nth(index).locator('td').nth(7).textContent(), expectedActivities[index].resourceId);
       assert.equal(await tableRows.nth(index).locator('td').nth(8).textContent(), expectedActivities[index].regional || 'Sem estado');
       assert.equal(await tableRows.nth(index).locator('td').nth(9).textContent(), expectedActivities[index].timeSlot);
+      assert.equal(await tableRows.nth(index).locator('td').nth(10).textContent(), expectedActivities[index].area);
     }
     assert.ok(new Set(expectedActivities.map(a=>a.date)).size > 1);
     assert.ok(new Set(expectedActivities.map(a=>a.resourceId)).size > 1);
@@ -74,13 +75,13 @@ const {chromium} = require('playwright');
     await page.locator('[data-severity="purple"]').click();
     assert.equal(await page.locator('.ro-case').count(), 18);
     assert.equal(await page.locator('.ro-case .ro-badge').count(), 0);
-    await page.locator('#ro-types button[data-type="MAN"]').click();
+    await page.locator('#ro-types-summary').click();
+    await page.locator('#ro-types input[value="INST"]').uncheck();
     assert.equal(await page.locator('.ro-case').count(), 0);
     assert.equal(await page.locator('#ro-total-count').textContent(), '81');
-    await page.locator('#ro-types button[data-type="INST"]').click();
+    await page.locator('#ro-types input[value="INST"]').check();
     assert.equal(await page.locator('.ro-case').count(), 18);
-    await page.locator('#ro-types button[data-type=""]').click();
-    assert.equal(await page.locator('#ro-types button[aria-pressed="true"]').textContent(), 'Todos');
+    assert.equal(await page.locator('#ro-types-summary').textContent(), 'Todos os tipos');
     await page.locator('#ro-total').click();
     await page.locator('[data-severity="yellow"]').focus();
     await page.keyboard.press('Enter');
@@ -101,7 +102,8 @@ const {chromium} = require('playwright');
     assert.ok((await page.locator('.ro-case table').first().textContent()).includes('MG'), 'Other region OS must remain visible for context');
     await page.locator('[data-severity="red"]').click();
     assert.equal(await page.locator('#ro-count').textContent(), '17 contratos · 34 atividades');
-    await page.locator('#ro-types button[data-type="MAN"]').click();
+    await page.locator('#ro-types-summary').click();
+    await page.locator('#ro-types input[value="INST"]').uncheck();
     assert.equal(await page.locator('.ro-case').count(), 0);
     assert.equal(requests.length, beforeRegionalRequests, 'Regional filters must not fetch');
     await page.locator('#ro-regionals button[data-regional="MG"]').click();
@@ -109,7 +111,7 @@ const {chromium} = require('playwright');
     await page.locator('#ro-clear-regionals').click();
     assert.equal(await page.locator('#ro-regionals button[aria-pressed="true"]').textContent(), 'Todos');
     assert.equal(await page.locator('[data-severity="red"]').getAttribute('aria-pressed'), 'true');
-    assert.equal(await page.locator('#ro-types button[data-type="MAN"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#ro-types-summary').textContent(), 'MAN');
     assert.equal(requests.length, beforeRegionalRequests, 'Clearing states must not fetch');
     await page.locator('#ro-total').click();
     assert.equal(await page.locator('#ro-regionals button[aria-pressed="true"]').textContent(), 'Todos');
@@ -121,6 +123,23 @@ const {chromium} = require('playwright');
     assert.equal(await page.locator('.ro-case').count(), 0);
     await page.locator('#ro-contract').fill('');
     await page.locator('#ro-total').click();
+    for (const term of ['sao paulo', 'OS01-A', 'TEC-ALT', 'LINKED-0']) {
+      await page.locator('#ro-contract').fill(term);
+      assert.equal(await page.locator('.ro-case').count(), 1);
+      assert.equal(await page.locator('.ro-case').getAttribute('data-contract'), '0000000');
+    }
+    await page.locator('#ro-total').click();
+    await page.locator('#ro-buckets-summary').click();
+    await page.locator('#ro-buckets input[value="Sudeste / São Paulo"]').check();
+    assert.equal(await page.locator('#ro-count').textContent(), '1 contratos · 4 atividades');
+    await page.locator('#ro-statuses-summary').click();
+    assert.equal(await page.locator('[data-ro-filter="buckets"]').getAttribute('open'), null);
+    await page.locator('#ro-statuses input[value="started"]').uncheck();
+    assert.equal(await page.locator('.ro-case').count(), 0, 'Bucket and status must match the same activity');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('[data-ro-filter="statuses"]').getAttribute('open'), null);
+    await page.locator('#ro-total').click();
+    assert.equal(await page.locator('#ro-count').textContent(), '38 contratos · 81 atividades');
     const viewportChecks = [];
     for (const [width, height] of [[1366,768],[1280,720],[1024,768],[390,844]]) {
       await page.setViewportSize({width,height});
@@ -134,6 +153,10 @@ const {chromium} = require('playwright');
       viewportChecks.push({width,height,...dimensions});
     }
     await page.screenshot({path:path.join(dir, 'mobile-390.png'), fullPage:false});
+    await page.locator('#ro-buckets-summary').click();
+    await page.locator('#ro-buckets input[value="Sudeste / São Paulo"]').check();
+    assert.equal(await page.locator('#ro-count').textContent(), '1 contratos · 4 atividades');
+    await page.locator('#ro-total').click();
     // CSRF and server errors must be visible; refresh disabled for pending work.
     await page.route('**/ofs/os-repetidas/refresh', route => route.fulfill({status:409, contentType:'application/json',body:JSON.stringify({ok:false,error:{message:'Aguarde o intervalo global de 10 minutos.'}})}));
     await page.locator('#ro-refresh').click();
@@ -167,6 +190,19 @@ const {chromium} = require('playwright');
     simulatedStatus='failed';
     await page.locator('#ro-error').filter({hasText:'Falha simulada'}).waitFor();
     assert.equal(await page.locator('#ro-progress').isVisible(), false);
+    await page.unroute('**/ofs/os-repetidas/data');
+    const legacyData = JSON.parse(JSON.stringify(initialData));
+    delete legacyData.payload.area_source;
+    for (const contract of legacyData.payload.contracts) for (const order of contract.orders) {
+      for (const activity of order.activities) delete activity.area;
+    }
+    await page.route('**/ofs/os-repetidas/data', route => route.fulfill({json:{ok:true,data:legacyData}}));
+    await page.reload();
+    await page.locator('#ro-count').filter({hasText:'38 contratos'}).waitFor();
+    await page.locator('#ro-buckets-summary').click();
+    await page.getByText('Atualize a análise para carregar os buckets.').waitFor();
+    await page.locator('#ro-contract').fill('OS01-A');
+    assert.equal(await page.locator('.ro-case').count(), 1);
     assert.equal(errors.length, 0, errors.join('\n'));
     assert.ok(requests.every(request => request.url.startsWith(base)), 'Unexpected external request');
     const report = {ok:true, viewportChecks, browserErrors:errors, requests:requests.map(r=>({path:new URL(r.url).pathname,method:r.method}))};

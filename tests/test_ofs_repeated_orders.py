@@ -232,11 +232,12 @@ def test_scope_pagination_uses_actual_received_count():
     class ScopeAPI:
         def __init__(self): self.offsets = []
         def _request(self, method, path, params):
-            assert path == 'resources/02/descendants' and params['fields'] == 'resourceId'
+            assert path == 'resources/02/descendants'
+            assert set(params['fields'].split(',')) == {'resourceId', 'parentResourceId', 'name', 'resourceType'}
             self.offsets.append(params['offset'])
             return {'items':[{'resourceId':f'T{params["offset"]}'}], 'totalResults':2}
     api = ScopeAPI()
-    assert collect_scope(api) == {'02','T0','T1'}
+    assert set(collect_scope(api)) == {'02','T0','T1'}
     assert api.offsets == [0,1]
 
 
@@ -253,7 +254,7 @@ def test_scope_resources_without_external_id_do_not_enter_whitelist():
         def _request(self, *_args, **_kw):
             return {'items':[{'resourceId':'T1'},{'resourceInternalId':999},{}], 'totalResults':3}
     metrics = {}
-    assert collect_scope(ScopeAPI(), metrics=metrics) == {'02','T1'}
+    assert set(collect_scope(ScopeAPI(), metrics=metrics)) == {'02','T1'}
     assert metrics == {'received':3, 'missing_external_id':2, 'pages':1}
 
 
@@ -375,3 +376,44 @@ def test_worker_uses_state_on_os_without_regional_register(monkeypatch):
     payload = repo.finished[0]['payload']
     assert payload['regional_source'] == 'activity.stateProvince'
     assert {a['regional'] for o in payload['contracts'][0]['orders'] for a in o['activities']} == {'SP'}
+
+
+def test_worker_publishes_areas_from_the_same_hierarchy_request(monkeypatch):
+    import services.ofs_repeated_orders_service as service
+    monkeypatch.setattr(service, 'operational_today', lambda: DAY)
+
+    class HierarchyAPI:
+        def __init__(self):
+            self.calls = []
+
+        def _request(self, method, path, params):
+            self.calls.append((path, dict(params)))
+            if path == 'resources/02/descendants':
+                return {'totalResults': 3, 'items': [
+                    {'resourceId': 'T1', 'parentResourceId': 'B1', 'resourceType': 'TCV', 'name': 'Técnico'},
+                    {'resourceId': 'B1', 'parentResourceId': 'SP', 'resourceType': 'BK', 'name': 'São Paulo'},
+                    {'resourceId': 'SP', 'parentResourceId': '02', 'resourceType': 'GR', 'name': 'Sudeste'},
+                ]}
+            assert path == 'activities'
+            return {'items': [activity(1), activity(2)], 'hasMore': False}
+
+    repo = Repository()
+    api = HierarchyAPI()
+    run_worker_once(repo, lambda: api)
+    payload = repo.finished[0]['payload']
+    assert [path for path, _ in api.calls] == ['resources/02/descendants', 'activities']
+    assert payload['area_source'] == 'resource_hierarchy'
+    payload.pop('allowed_statuses')  # Preserve areas even when projecting an older status policy.
+    assert {a['area'] for o in apply_status_policy(payload)['contracts'][0]['orders'] for a in o['activities']} == {'Sudeste / São Paulo'}
+
+
+def test_scope_retries_without_field_projection_on_compatibility_error():
+    from services.ofs_technician_operational_service import OperationalAPIError
+
+    class ScopeAPI:
+        def _request(self, method, path, params):
+            if 'fields' in params:
+                raise OperationalAPIError('Projeção não disponível', status_code=400)
+            return {'totalResults': 1, 'items': [{'resourceId': 'T1', 'parentResourceId': '02'}]}
+
+    assert collect_scope(ScopeAPI())['T1']['parent_resource_id'] == '02'
