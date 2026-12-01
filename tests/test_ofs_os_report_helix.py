@@ -82,12 +82,18 @@ def test_report_page_renders_names_and_checkbox_codes(catalog, monkeypatch):
     client = app.test_client()
     with client.session_transaction() as session:
         session.update(usuario_logado="fixture", nome_usuario="Fixture", tipo_id=2,
-                       permissoes=["relatorios.acessar"])
+                       permissoes=["relatorios.acessar", "relatorios.redes_acessar", "relatorios.termometro_acessar"])
     response = client.get("/relatorios/ofs-os")
     assert response.status_code == 200
     for code, label in HELIX.items():
         assert re.search(r'name="activityTypes" value="' + code + r'"\s+data-category="b2b_helix" checked', response.text)
         assert "<span>" + label + "</span>" in response.text
+    redes = client.get("/relatorios/redes")
+    assert redes.status_code == 200
+    for code in ("XA_CLI_ATRI", "XA_SCO_PRI_ATRI"):
+        assert f'name="fields" value="{code}" checked' in response.text
+        assert f'name="fields" value="{code}"' not in redes.text
+    assert "15 campos fixos" in client.get("/relatorios/termometro-cliente").text
 
 
 def test_export_query_uses_codes_and_xlsx_uses_names(catalog, monkeypatch, tmp_path):
@@ -119,5 +125,47 @@ def test_export_query_uses_codes_and_xlsx_uses_names(catalog, monkeypatch, tmp_p
     try:
         rows = list(workbook.active.values)
         assert [row[1] for row in rows[1:]] == list(HELIX.values())
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize("thermometer", [False, True])
+def test_friction_export_keeps_missing_blank_and_zero_and_false_intact(catalog, monkeypatch, tmp_path, thermometer):
+    request = payload(["INST"])
+    request["fields"] = ["activityId", "XA_CLI_ATRI", "XA_SCO_PRI_ATRI"]
+    rows = [
+        {"XA_CLI_ATRI": 1, "XA_SCO_PRI_ATRI": 3},
+        {"XA_CLI_ATRI": False, "XA_SCO_PRI_ATRI": 0},
+        {"XA_CLI_ATRI": None},
+    ]
+    items = [{"activityId": str(index), "activityType": "INST", "status": "pending",
+              "XA_AV_CLI": "5", **row} for index, row in enumerate(rows, 1)]
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(dict(kwargs["params"]))
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"items": items, "hasMore": False})
+
+    monkeypatch.setattr(service.requests, "get", fake_get)
+    monkeypatch.setattr(service, "_load_resource_name_map", lambda: {})
+    spool, output = tmp_path / "rows.jsonl", tmp_path / "friction.xlsx"
+    client = SimpleNamespace(base_url="https://fixture.invalid", auth=None)
+    if thermometer:
+        config = service.validate_thermometer_report_payload(request)
+        result = service._fetch_thermometer_activities(client, config, str(tmp_path), "fixture", {}, str(spool))
+        service._build_thermometer_xlsx(str(spool), str(output), result["column_widths"])
+    else:
+        config = service.validate_ofs_os_report_payload(request)
+        result = service._fetch_activities(client, config, str(tmp_path), "fixture", {}, str(spool))
+        service._build_xlsx(str(spool), config["fields"], str(output), result["column_widths"])
+    assert calls[0]["fields"].split(",").count("XA_CLI_ATRI") == 1
+    assert calls[0]["fields"].split(",").count("XA_SCO_PRI_ATRI") == 1
+    workbook = load_workbook(output, read_only=True)
+    try:
+        excel = list(workbook.active.values)
+        assert [row[-2:] for row in excel] == [
+            ("Cliente Atritado", "Prioridade Atrito"), (1, 3), (False, 0), (None, None),
+        ]
+        assert excel[2][-2] is False
     finally:
         workbook.close()

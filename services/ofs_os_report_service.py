@@ -83,6 +83,11 @@ TASK_TYPE_PROPERTY_CODE = "XA_TSK_TYP"
 METADATA_ENUM_LIMIT = 100
 
 EXTRA_REPORT_FIELDS_PERMISSION = "relatorios.campos_extras"
+CUSTOMER_FRICTION_COLUMNS = {
+    "XA_CLI_ATRI": "Cliente Atritado",
+    "XA_SCO_PRI_ATRI": "Prioridade Atrito",
+}
+
 FIELD_CHOICES = [
     {
         "key": "resourceId",
@@ -252,6 +257,10 @@ FIELD_CHOICES = [
         "xlsx_header": "Response API NG",
         "ofs_os_only": True,
     },
+    *[
+        {"key": code, "label": title, "api_fields": [code], "xlsx_header": title, "ofs_os_only": True}
+        for code, title in CUSTOMER_FRICTION_COLUMNS.items()
+    ],
 ]
 FIELD_MAP = {f["key"]: f for f in FIELD_CHOICES}
 THERMOMETER_API_FIELDS = [
@@ -270,6 +279,7 @@ THERMOMETER_API_FIELDS = [
     "date",
     "XA_REQ_CRE_DAT",
     "status",
+    *CUSTOMER_FRICTION_COLUMNS,
 ]
 
 THERMOMETER_HEADERS = [
@@ -286,6 +296,7 @@ THERMOMETER_HEADERS = [
     "Observações finais",
     "Data",
     "Data da criação da OS",
+    *CUSTOMER_FRICTION_COLUMNS.values(),
 ]
 
 
@@ -424,6 +435,7 @@ def _fetch_thermometer_activities(
                         item.get("XA_TSK_NOT") or "",
                         item.get("date") or "",
                         item.get("XA_REQ_CRE_DAT") or "",
+                        *(_row_value(item, code) for code in CUSTOMER_FRICTION_COLUMNS),
                     ]
 
                     _spool_row(spool_file, row_values)

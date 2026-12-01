@@ -46,6 +46,7 @@ const {chromium} = require(process.argv[2] || 'playwright');
         assert.equal(await page.locator('.report-entry-card').count(), 4);
         await page.getByRole('link', {name: 'Abrir Termômetro'}).click();
         await page.getByRole('heading', {name: 'Relatório do Termômetro do Cliente', exact: true}).waitFor();
+        await page.getByText('15 campos fixos', {exact: true}).waitFor();
         await page.getByRole('link', {name: 'Voltar para relatórios'}).click();
         // Reproduce the user's old cached field cards served with the new JS.
         await page.route('**/relatorios/eficiencia-operacional', async route => {
@@ -66,8 +67,12 @@ const {chromium} = require(process.argv[2] || 'playwright');
         await page.getByRole('button', {name: 'Selecionar Casa Cliente'}).click();
         assert.equal(await page.locator('input[name="activityTypes"]:checked').count(), 9);
         assert.ok(await page.locator('#group-b2b_helix').isVisible());
-        assert.equal(await fields('customer_home').count(), 23);
-        assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 23);
+        assert.equal(await fields('customer_home').count(), 25);
+        assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 25);
+        for (const code of ['XA_CLI_ATRI', 'XA_SCO_PRI_ATRI']) {
+            assert.ok(await fields('customer_home').and(page.locator(`input[value="${code}"]`)).isChecked());
+            assert.equal(await fields('redes').and(page.locator(`input[value="${code}"]`)).count(), 0);
+        }
         await page.getByRole('button', {name: 'Limpar seleção'}).click();
         assert.ok(await start.isDisabled());
         await page.locator('input[value="SUP_HLX"]').check();
@@ -76,7 +81,7 @@ const {chromium} = require(process.argv[2] || 'playwright');
         assert.ok(await start.isDisabled());
         assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 0);
         await page.getByRole('button', {name: 'Selecionar tudo', exact: true}).click();
-        assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 23);
+        assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 25);
         await page.locator('[data-fields-scope="customer_home"] input[value="XA_TSK_NOT"]').uncheck();
         await page.locator('[data-fields-scope="customer_home"] input[value="XA_TSK_NOT"]').check();
         await page.getByRole('button', {name: 'Selecionar Redes'}).click();
@@ -140,10 +145,10 @@ const {chromium} = require(process.argv[2] || 'playwright');
         assert.equal(await toast.count(), 0);
         // Field defaults are restored on a fresh visit, never an old completed result.
         await page.getByRole('button', {name: 'Selecionar Casa Cliente'}).click();
-        assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 23);
+        assert.equal(await page.locator('[data-fields-scope="customer_home"] input:checked').count(), 25);
         await page.getByRole('link', {name: 'Voltar para relatórios'}).click();
         assert.deepEqual(errors, []);
-        console.log(JSON.stringify({ok: true, customerColumns: 23, networkColumns: 22, starts: starts.length,
+        console.log(JSON.stringify({ok: true, customerColumns: 25, networkColumns: 22, starts: starts.length,
             errors, toastDownload: true, toastDiscard: true, abandonedOnLeave: true, cancelledOnReload: true, screenshots: output}));
     } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});

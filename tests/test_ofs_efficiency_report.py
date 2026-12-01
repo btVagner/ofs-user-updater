@@ -154,8 +154,10 @@ def test_all_statuses_resources_dates_pages_and_exactly_one_query(monkeypatch, t
 @pytest.mark.parametrize("scope", efficiency.SCOPES)
 def test_xlsx_preserves_headers_closure_translations_and_literal_text(scope, monkeypatch, tmp_path):
     config = efficiency.validate_payload(payload(scope))
-    install_responses(monkeypatch, [{"items": [activity(1, activityType=config["activity_types"][0],
-                                                       XA_TSK_NOT="=HYPERLINK(\"https://fixture.invalid\")")], "hasMore": False}])
+    calls = install_responses(monkeypatch, [{"items": [activity(
+        1, activityType=config["activity_types"][0], XA_TSK_NOT="=HYPERLINK(\"https://fixture.invalid\")",
+        XA_CLI_ATRI=1, XA_SCO_PRI_ATRI=0,
+    )], "hasMore": False}])
     monkeypatch.setattr(efficiency, "OFSClient", lambda: SimpleNamespace(base_url="https://fixture.invalid", auth=None))
     class ImmediateThread:
         def __init__(self, target, args, **_): self.target, self.args = target, args
@@ -171,6 +173,16 @@ def test_xlsx_preserves_headers_closure_translations_and_literal_text(scope, mon
     try:
         rows = list(wb.active.values)
         assert list(rows[0]) == [reports.FIELD_MAP[key]["xlsx_header"] for key in config["fields"]]
+        friction_codes = {"XA_CLI_ATRI", "XA_SCO_PRI_ATRI"}
+        requested_fields = set(dict(calls[0]["params"])["fields"].split(","))
+        if scope == "redes":
+            assert not friction_codes.intersection(requested_fields)
+            with pytest.raises(ValueError, match="campo"):
+                efficiency.validate_payload(payload("redes", fields=list(friction_codes)))
+        else:
+            assert friction_codes <= requested_fields
+            assert rows[0][-2:] == ("Cliente Atritado", "Prioridade Atrito")
+            assert rows[1][-2:] == (1, 0)
         assert rows[1][config["fields"].index("fechamento_atividade")] == ("Fechamento redes" if scope == "redes" else "Fechamento cliente")
         assert wb.active.cell(2, config["fields"].index("XA_TSK_NOT") + 1).data_type == "s"
     finally:
@@ -273,7 +285,7 @@ def test_dedicated_permission_opens_hub_and_page_without_other_reports(client):
     assert "X-Report-CSRF" not in page.text  # Token only, no inline request code.
 
 
-@pytest.mark.parametrize("extra,home_count,redes_count", [(False, 23, 22), (True, 26, 25)])
+@pytest.mark.parametrize("extra,home_count,redes_count", [(False, 25, 22), (True, 28, 25)])
 def test_page_renders_real_checked_field_inputs_and_versioned_script(client, extra, home_count, redes_count):
     if extra:
         with client.session_transaction() as session:

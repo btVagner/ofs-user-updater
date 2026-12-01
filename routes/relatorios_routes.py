@@ -9,6 +9,7 @@ from routes.ofs_efficiency_report_routes import init_app as init_efficiency_repo
 from services.ofs_os_report_service import (
     RESOURCE_TYPES,
     STATUS_OPTIONS,
+    THERMOMETER_HEADERS,
     discard_job,
     get_xlsx_path,
     list_ofs_os_activity_types,
@@ -60,6 +61,7 @@ def init_app(app):
             resource_types=RESOURCE_TYPES,
             resources_grouped=list_resources_grouped(),
             activity_types=list_ofs_os_activity_types(),
+            xlsx_field_count=len(THERMOMETER_HEADERS),
         )
 
     @app.route("/relatorios/termometro-cliente/iniciar", methods=["POST"])
