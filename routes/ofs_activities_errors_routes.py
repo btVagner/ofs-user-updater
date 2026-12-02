@@ -118,7 +118,7 @@ def _import_pending_close_xlsx_to_db(file_storage):
     finally:
         cur.close()
         conn.close()
-def _build_pending_close_context_from_db():
+def _build_pending_close_context_from_db(*, include_city=False):
     conn = get_connection()
     cur = conn.cursor(dictionary=True)
 
@@ -186,7 +186,8 @@ def _build_pending_close_context_from_db():
 
         # Base de pendentes:
         # subconjunto da integração que também existe no XLSX
-        cur.execute("""
+        city_column = ", e.city" if include_city else ""
+        cur.execute(f"""
             SELECT DISTINCT
                 e.activity_id,
                 e.appt_number,
@@ -199,7 +200,7 @@ def _build_pending_close_context_from_db():
                 ng.numero_ose,
                 ng.numero_ose_norm,
                 ng.status_ose,
-                ng.data_agendamento
+                ng.data_agendamento{city_column}
             FROM ofs_activities_errors e
             INNER JOIN ofs_pending_close_ng ng
                 ON e.appt_number_norm = ng.numero_ose_norm
@@ -258,7 +259,7 @@ def _build_pending_close_context_from_db():
 
     matched_items = []
     for item in matched_rows:
-        matched_items.append({
+        matched_item = {
             "numero_ose": item.get("numero_ose"),
             "numero_ose_norm": item.get("numero_ose_norm"),
             "status_ose": item.get("status_ose"),
@@ -271,7 +272,10 @@ def _build_pending_close_context_from_db():
             "date": item.get("date"),
             "ng_response_message": item.get("ng_response_message"),
             "ng_dispatch_message": item.get("ng_dispatch_message"),
-        })
+        }
+        if include_city:
+            matched_item["city"] = item.get("city")
+        matched_items.append(matched_item)
 
     integration_by_day = {
         str(item["ref_date"]): int(item["qtd"] or 0)
@@ -1577,7 +1581,7 @@ def init_app(app):
     @perm_required("ofs.activities_errors")
     def ofs_pending_close_export_xlsx():
         try:
-            context = _build_pending_close_context_from_db()
+            context = _build_pending_close_context_from_db(include_city=True)
             rows = context["matched_items"] or []
 
             if not rows:
@@ -1599,10 +1603,12 @@ def init_app(app):
                 "date_painel",
                 "ng_response_message",
                 "ng_dispatch_message",
+                "Cidade",
             ]
             ws.append(headers)
 
             for row in rows:
+                city = row.get("city") or None
                 ws.append([
                     row.get("numero_ose"),
                     row.get("status_ose"),
@@ -1614,7 +1620,10 @@ def init_app(app):
                     row.get("date"),
                     row.get("ng_response_message"),
                     row.get("ng_dispatch_message"),
+                    city,
                 ])
+                if isinstance(city, str):
+                    ws.cell(ws.max_row, len(headers)).data_type = "s"
 
             for col_idx, col_name in enumerate(headers, start=1):
                 max_len = len(col_name)
