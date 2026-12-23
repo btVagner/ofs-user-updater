@@ -70,6 +70,15 @@
       </a>
       {% endif %}
 
+      {% if 'ofs.escala_tecnicos.visualizar' in (session.get('permissoes') or []) %}
+      <a href="{{ url_for('ofs_technician_schedule_page') }}"
+        class="sidebar-link {% if request.endpoint == 'ofs_technician_schedule_page' %}active{% endif %}"
+        {% if request.endpoint == 'ofs_technician_schedule_page' %}aria-current="page"{% endif %}>
+        {{ sidebar_icon('M4 6h16v15H4z M4 10h16 M8 3v5 M16 3v5 M8 14h2 M14 14h2 M8 17h2 M14 17h2') }}
+        <span class="sidebar-text">Escala dos técnicos</span>
+      </a>
+      {% endif %}
+
       {% if has_perm('ofs.os_repetidas.visualizar') %}
       <a href="{{ url_for('ofs_repeated_orders_page') }}"
         class="sidebar-link {% if request.endpoint == 'ofs_repeated_orders_page' %}active{% endif %}">

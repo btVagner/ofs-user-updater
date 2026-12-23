@@ -1,0 +1,13 @@
+[Unit]
+Description=Sincronização da escala semanal de técnicos do OFS
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=__OFS_SERVICE_USER__
+WorkingDirectory=__OFS_PROJECT_DIR__
+ExecStart=__OFS_PROJECT_DIR__/venv/bin/python __OFS_PROJECT_DIR__/tools/ofs_technician_schedule.py --sync
+TimeoutStartSec=30min
+NoNewPrivileges=true
+PrivateTmp=true

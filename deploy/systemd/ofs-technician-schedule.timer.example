@@ -1,0 +1,10 @@
+[Unit]
+Description=Atualiza a escala de técnicos a cada quatro horas
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:15:00 America/Sao_Paulo
+Persistent=true
+Unit=ofs-technician-schedule.service
+
+[Install]
+WantedBy=timers.target

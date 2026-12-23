@@ -1,0 +1,63 @@
+{% set page_css_files = ['css/ofs_operational_monitor.css', 'css/ofs_technician_schedule.css'] %}
+{% include 'includes/head.html' %}
+
+<body>
+  {% include 'includes/navbar.html' %}
+  <main class="operational-monitor technician-schedule" data-schedule-url="{{ url_for('ofs_technician_schedule_data') }}">
+    <header class="om-header">
+      <div>
+        <h1>Escala dos técnicos</h1>
+        <p>Jornada prevista no OFS, de segunda a domingo. Horários locais de cada técnico.</p>
+      </div>
+    </header>
+
+    <section class="om-table-card schedule-card" aria-labelledby="schedule-week-title">
+      <header class="schedule-toolbar">
+        <div>
+          <h2 id="schedule-week-title">Escala semanal</h2>
+          <p id="schedule-update" role="status">Carregando a escala…</p>
+        </div>
+        <div class="schedule-control"><label for="schedule-week">Semana</label>
+          <select id="schedule-week">
+            <option value="current">Semana atual</option>
+            <option value="next">Próxima semana</option>
+          </select>
+        </div>
+      </header>
+      <div class="schedule-filters" aria-label="Filtros da escala" role="group">
+        <div class="schedule-control"><label for="schedule-area">Área</label>
+          <select id="schedule-area" disabled><option value="">Todas as áreas</option></select>
+        </div>
+        <div class="schedule-control"><label for="schedule-bucket">Bucket</label>
+          <select id="schedule-bucket" disabled><option value="">Todos os buckets</option></select>
+        </div>
+        <div class="schedule-control"><label for="schedule-search">Técnico</label>
+          <input type="search" id="schedule-search" placeholder="Nome ou ID do técnico" maxlength="100" disabled>
+        </div>
+        <button type="button" class="om-state-reset" id="schedule-clear" disabled>Limpar filtros</button>
+      </div>
+      <div id="schedule-message" class="schedule-empty" hidden>
+        <p id="schedule-message-text"></p>
+        <button type="button" class="om-state-reset" id="schedule-retry" hidden>Tentar novamente</button>
+      </div>
+      <div id="schedule-grid" class="om-table-scroll schedule-grid" role="region" tabindex="0" aria-label="Escala semanal por técnico" hidden>
+        <table aria-labelledby="schedule-week-title" aria-describedby="schedule-legend">
+          <thead id="schedule-head"></thead>
+          <tbody id="schedule-rows"></tbody>
+        </table>
+      </div>
+      <footer id="schedule-footer" class="schedule-footer" hidden>
+        <span id="schedule-coverage" role="status"></span>
+        <div class="schedule-pagination">
+          <button type="button" class="om-state-reset" id="schedule-previous">Anterior</button>
+          <span id="schedule-page"></span>
+          <button type="button" class="om-state-reset" id="schedule-next">Próxima</button>
+        </div>
+      </footer>
+    </section>
+    <p id="schedule-legend" class="schedule-legend">A contagem diária soma quem tem jornada regular ou plantão. “Sem registro” indica que o OFS não informou a escala daquele dia.</p>
+    <noscript><p>Ative o JavaScript para consultar a escala.</p></noscript>
+  </main>
+  <script defer src="{{ url_for('static', filename='js/ofs_technician_schedule.js') }}"></script>
+  {% include 'includes/footer.html' %}
+</body>

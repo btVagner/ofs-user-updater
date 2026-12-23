@@ -18,6 +18,9 @@
         <span class="om-kicker">Oracle Field Service · leitura compartilhada</span>
         <h1>Monitor operacional</h1>
         <p>OS além do prazo, técnicos com rota ativa sem OS disponível, atrasos de ativação, desvios de turno e clientes Black.</p>
+        {% if 'ofs.escala_tecnicos.visualizar' in (session.get('permissoes') or []) %}
+        <div class="om-actions om-schedule-link"><a class="om-supervision-link" href="{{ url_for('ofs_technician_schedule_page') }}">Ver escala</a></div>
+        {% endif %}
       </div>
       <div class="om-header-status">
         <span class="om-status-dot" data-status-dot></span>
