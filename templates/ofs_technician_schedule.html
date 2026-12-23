@@ -3,7 +3,11 @@
 
 <body>
   {% include 'includes/navbar.html' %}
-  <main class="operational-monitor technician-schedule" data-schedule-url="{{ url_for('ofs_technician_schedule_data') }}">
+  <main class="operational-monitor technician-schedule"
+        data-schedule-url="{{ url_for('ofs_technician_schedule_data') }}"
+        data-export-url="{{ url_for('ofs_technician_schedule_export') }}"
+        data-refresh-url="{{ url_for('ofs_technician_schedule_refresh') }}"
+        data-refresh-csrf="{{ session['technician_schedule_csrf'] }}">
     <header class="om-header">
       <div>
         <h1>Escala dos técnicos</h1>
@@ -17,13 +21,24 @@
           <h2 id="schedule-week-title">Escala semanal</h2>
           <p id="schedule-update" role="status">Carregando a escala…</p>
         </div>
-        <div class="schedule-control"><label for="schedule-week">Semana</label>
-          <select id="schedule-week">
-            <option value="current">Semana atual</option>
-            <option value="next">Próxima semana</option>
-          </select>
+        <div class="schedule-toolbar-actions">
+          <div class="schedule-control"><label for="schedule-week">Semana</label>
+            <select id="schedule-week">
+              <option value="current">Semana atual</option>
+              <option value="next">Próxima semana</option>
+            </select>
+          </div>
+          <div class="om-actions">
+            <button type="button" class="om-secondary" id="schedule-export" disabled>Exportar XLSX</button>
+            <button type="button" class="om-primary" id="schedule-refresh" disabled>Atualizar escala</button>
+          </div>
         </div>
       </header>
+      <div class="schedule-feedback" id="schedule-feedback" hidden>
+        <progress id="schedule-progress" aria-label="Atualização da escala em andamento" hidden></progress>
+        <span id="schedule-feedback-text" role="status"></span>
+      </div>
+      <p class="schedule-feedback" id="schedule-export-feedback" role="status" hidden></p>
       <div class="schedule-filters" aria-label="Filtros da escala" role="group">
         <div class="schedule-control"><label for="schedule-area">Área</label>
           <select id="schedule-area" disabled><option value="">Todas as áreas</option></select>

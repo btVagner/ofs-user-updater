@@ -4,6 +4,7 @@ import json
 import re
 from contextlib import closing
 from datetime import date, timedelta, timezone
+from math import ceil
 
 from ofs.config import get_ofs_root_resource_id
 from services.ofs_operational_monitor_service import _area_for
@@ -16,12 +17,19 @@ PERMISSION = "ofs.escala_tecnicos.visualizar"
 WORKING_TYPES = {"working", "extra_working", "schedule", "shift", "extra_shift"}
 CLOCK_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d|24:00")
 LOCK_NAME = "ofs_technician_schedule_sync"
+MANUAL_INTERVAL_SECONDS = 10 * 60
 PAGE_SIZE = 100
 MAX_PAGES = 1000
 
 
 class ScheduleError(RuntimeError):
     pass
+
+
+class ScheduleCooldown(ScheduleError):
+    def __init__(self, seconds):
+        super().__init__("Aguarde o intervalo de 10 minutos entre as atualizações manuais.")
+        self.seconds = seconds
 
 
 def _connection():
@@ -140,7 +148,20 @@ def collect_weeks(api, root, start, hierarchy):
     raise ScheduleError("Limite de páginas de calendário atingido; escala anterior preservada.")
 
 
-def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalAPI, today=None):
+def _manual_refresh_gate(cur):
+    cur.execute("""
+        SELECT last_manual_started_at, UTC_TIMESTAMP(6) AS db_now
+        FROM ofs_technician_schedule_control WHERE id = 1
+    """)
+    gate = cur.fetchone()
+    if gate is None:
+        raise ScheduleError("Controle de atualização manual da escala não inicializado.")
+    started_at, now = gate["last_manual_started_at"], gate["db_now"]
+    remaining = ceil(MANUAL_INTERVAL_SECONDS - (now - started_at).total_seconds()) if started_at else 0
+    return now, max(0, remaining)
+
+
+def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalAPI, today=None, on_manual_started=None):
     start = monday(today or operational_today())
     root = get_ofs_root_resource_id()
     with closing(connection_factory()) as conn, closing(conn.cursor(dictionary=True)) as cur:
@@ -148,6 +169,14 @@ def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalA
         if cur.fetchone()["acquired"] != 1:
             return None
         try:
+            if on_manual_started is not None:
+                started_at, remaining = _manual_refresh_gate(cur)
+                if remaining:
+                    raise ScheduleCooldown(remaining)
+                cur.execute("UPDATE ofs_technician_schedule_control SET last_manual_started_at = %s WHERE id = 1",
+                            (started_at,))
+                conn.commit()
+                on_manual_started(start, _utc_timestamp(started_at))
             cur.execute("""
                 SELECT resource_id, parent_resource_id, resource_name, resource_type, status
                 FROM ofs_resource_hierarchy WHERE root_resource_id = %s
@@ -174,6 +203,26 @@ def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalA
         finally:
             cur.execute("SELECT RELEASE_LOCK(%s)", (LOCK_NAME,))
             cur.fetchone()
+
+
+def _utc_timestamp(value):
+    return value.replace(tzinfo=timezone.utc).isoformat(timespec="microseconds") if value else None
+
+
+def read_sync_status(week, *, connection_factory=_connection):
+    with closing(connection_factory()) as conn, closing(conn.cursor(dictionary=True)) as cur:
+        # Check the lock before reading the publication so a finishing job cannot
+        # appear idle with a snapshot read before its commit.
+        cur.execute("SELECT IS_USED_LOCK(%s) IS NOT NULL AS running", (LOCK_NAME,))
+        running = bool(cur.fetchone()["running"])
+        _, remaining = _manual_refresh_gate(cur)
+        cur.execute("""
+            SELECT published_at FROM ofs_technician_schedule_snapshot
+            WHERE root_resource_id = %s AND week_start = %s
+        """, (get_ofs_root_resource_id(), week))
+        row = cur.fetchone()
+    return {"running": running, "remaining_seconds": remaining,
+            "published_at": _utc_timestamp(row["published_at"]) if row else None}
 
 
 def read_schedule(week: date, *, connection_factory=_connection):

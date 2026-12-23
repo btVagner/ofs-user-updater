@@ -30,6 +30,9 @@ def prepare_schema(apply):
             raise RuntimeError("Tabela da escala ausente ou incompatível.")
         cur.execute("SELECT root_resource_id, week_start, payload_json, published_at FROM ofs_technician_schedule_snapshot LIMIT 0")
         cur.fetchall()
+        cur.execute("SELECT last_manual_started_at FROM ofs_technician_schedule_control WHERE id = 1")
+        if cur.fetchone() is None:
+            raise RuntimeError("Controle de atualização manual da escala não inicializado.")
         cur.execute("SELECT COUNT(*) FROM permissoes WHERE recurso = %s", (PERMISSION,))
         if cur.fetchone()[0] != 1:
             raise RuntimeError("Permissão da escala ausente ou duplicada.")

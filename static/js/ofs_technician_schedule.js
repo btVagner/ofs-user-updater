@@ -4,10 +4,12 @@
     if (!root) return;
     const get = id => document.getElementById(`schedule-${id}`);
     const week = get('week'), area = get('area'), bucket = get('bucket'), search = get('search');
+    const exportButton = get('export'), refreshButton = get('refresh');
     const pageSize = 40;
     const weekdays = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
     const collator = new Intl.Collator('pt-BR', {numeric: true, sensitivity: 'base'});
     let technicians = [], dates = [], today = '', page = 0, request;
+    let hasExportRows = false, exporting = false, refreshing = false, cooldownUntil = 0, countdown;
 
     function element(tag, text, className) {
         const node = document.createElement(tag);
@@ -49,6 +51,128 @@
         get('message').hidden = !text;
         get('message-text').textContent = text;
         get('retry').hidden = !retry;
+    }
+
+    async function apiResult(response) {
+        if (response.redirected) throw Error('Sua sessão expirou. Entre novamente para acessar a escala.');
+        return response.json();
+    }
+
+    function setExportAvailable(available) {
+        hasExportRows = available;
+        exportButton.disabled = exporting || !available;
+    }
+
+    async function download() {
+        const feedback = get('export-feedback');
+        feedback.hidden = true;
+        exporting = exportButton.disabled = true;
+        exportButton.textContent = 'Exportando…';
+        try {
+            const response = await fetch(root.dataset.exportUrl, {
+                method: 'POST', headers: {'Content-Type': 'application/json', 'X-Schedule-CSRF': root.dataset.refreshCsrf},
+                body: JSON.stringify({week: week.value, area: area.value, bucket: bucket.value, search: search.value})
+            });
+            if (!response.ok || response.redirected) {
+                const result = await apiResult(response);
+                throw Error(result.error || 'Não foi possível exportar a escala.');
+            }
+            const file = URL.createObjectURL(await response.blob());
+            const link = element('a');
+            const name = response.headers.get('Content-Disposition')?.match(/filename="?([^";]+)/i)?.[1];
+            link.href = file;
+            link.download = name || 'escala-tecnicos.xlsx';
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(file), 30000);
+        } catch (error) {
+            feedback.textContent = error instanceof SyntaxError ? 'Não foi possível exportar a escala.' : error.message;
+            feedback.hidden = false;
+        } finally {
+            exporting = false;
+            exportButton.textContent = 'Exportar XLSX';
+            setExportAvailable(hasExportRows);
+        }
+    }
+
+    function renderRefreshButton() {
+        clearTimeout(countdown);
+        const remaining = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+        refreshButton.disabled = refreshing || remaining > 0;
+        refreshButton.textContent = refreshing ? 'Atualizando…' : 'Atualizar escala';
+        if (!refreshing && remaining) {
+            const wait = remaining >= 60 ? `${Math.ceil(remaining / 60)} min` : `${remaining} s`;
+            refreshButton.textContent = `Atualizar em ${wait}`;
+        }
+        if (remaining) countdown = setTimeout(renderRefreshButton, 1000);
+    }
+
+    function setCooldown(seconds) {
+        if (seconds > 0) cooldownUntil = Math.max(cooldownUntil, Date.now() + seconds * 1000);
+        renderRefreshButton();
+    }
+
+    function refreshFeedback(text, {working = false, error = false} = {}) {
+        const feedback = get('feedback');
+        feedback.hidden = !text;
+        feedback.dataset.error = String(error);
+        get('progress').hidden = !working;
+        get('feedback-text').textContent = text;
+    }
+
+    async function readRefreshStatus(weekStart) {
+        const url = new URL(root.dataset.refreshUrl, window.location.href);
+        if (weekStart) url.searchParams.set('week_start', weekStart);
+        const response = await fetch(url, {headers: {Accept: 'application/json'}});
+        const result = await apiResult(response);
+        if (!response.ok || !result.ok) throw Error(result.error || 'Não foi possível acompanhar a atualização.');
+        setCooldown(result.data.remaining_seconds);
+        return result.data;
+    }
+
+    async function waitForPublication(started) {
+        const deadline = Date.now() + 30 * 60 * 1000;
+        let failures = 0;
+        while (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 4000));
+            let status;
+            try {
+                status = await readRefreshStatus(started.week_start);
+                failures = 0;
+            } catch (error) {
+                if (++failures >= 3) throw error;
+                continue;
+            }
+            if (status.published_at && status.published_at >= started.started_at) return;
+            if (!status.running) throw Error('A coleta terminou sem publicar a escala. Tente novamente após o intervalo.');
+        }
+        throw Error('A coleta está demorando mais que o esperado. Recarregue a escala em alguns minutos.');
+    }
+
+    async function refresh() {
+        refreshing = true;
+        renderRefreshButton();
+        refreshFeedback('Consultando o calendário do OFS. Isso pode levar alguns minutos.', {working: true});
+        try {
+            const response = await fetch(root.dataset.refreshUrl, {
+                method: 'POST', headers: {Accept: 'application/json', 'X-Schedule-CSRF': root.dataset.refreshCsrf}
+            });
+            const result = await apiResult(response);
+            if (!response.ok || !result.ok) {
+                setCooldown(result.remaining_seconds);
+                throw Error(result.error || 'Não foi possível iniciar a atualização.');
+            }
+            setCooldown(result.data.remaining_seconds);
+            await waitForPublication(result.data);
+            await load();
+            refreshFeedback('Escala atualizada para a semana atual e a próxima.');
+        } catch (error) {
+            refreshFeedback(error instanceof SyntaxError ? 'Não foi possível acompanhar a atualização.' : error.message, {error: true});
+        } finally {
+            refreshing = false;
+            renderRefreshButton();
+        }
     }
 
     function hours(shift) {
@@ -112,6 +236,7 @@
         get('previous').disabled = page === 0;
         get('next').disabled = page + 1 >= pages;
         get('clear').disabled = !area.value && !bucket.value && !search.value;
+        setExportAvailable(rows.length > 0);
         message(body.length ? '' : 'Nenhum técnico atende aos filtros selecionados.');
     }
 
@@ -121,6 +246,7 @@
         request = controller;
         technicians = [];
         page = 0;
+        setExportAvailable(false);
         get('grid').hidden = get('footer').hidden = true;
         area.disabled = bucket.disabled = search.disabled = get('clear').disabled = true;
         root.setAttribute('aria-busy', 'true');
@@ -131,8 +257,7 @@
         try {
             const response = await fetch(url, {headers: {Accept: 'application/json'}, signal: controller.signal});
             if (controller.signal.aborted) return;
-            if (response.redirected) throw Error('Sua sessão expirou. Entre novamente para ver a escala.');
-            const result = await response.json();
+            const result = await apiResult(response);
             if (controller.signal.aborted) return;
             if (!response.ok || !result.ok) throw Error(result.error || 'Não foi possível carregar a escala.');
             ({dates} = result.data);
@@ -172,5 +297,8 @@
     });
     get('previous').addEventListener('click', () => { page--; render(); });
     get('next').addEventListener('click', () => { page++; render(); });
+    exportButton.addEventListener('click', download);
+    refreshButton.addEventListener('click', refresh);
+    readRefreshStatus().catch(() => renderRefreshButton());
     load();
 })();
