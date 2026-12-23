@@ -5,6 +5,7 @@
   {% include 'includes/navbar.html' %}
   <main class="operational-monitor technician-schedule"
         data-schedule-url="{{ url_for('ofs_technician_schedule_data') }}"
+        data-month-url="{{ url_for('ofs_technician_schedule_monthly') }}"
         data-export-url="{{ url_for('ofs_technician_schedule_export') }}"
         data-refresh-url="{{ url_for('ofs_technician_schedule_refresh') }}"
         data-refresh-csrf="{{ session['technician_schedule_csrf'] }}">
@@ -39,6 +40,16 @@
         <span id="schedule-feedback-text" role="status"></span>
       </div>
       <p class="schedule-feedback" id="schedule-export-feedback" role="status" hidden></p>
+      <div class="schedule-division-filter">
+        <div class="schedule-division-options" id="schedule-divisions" role="group" aria-label="Operação">
+          <span>Operação</span>
+          <button type="button" class="om-state-reset" data-division="" aria-pressed="true" disabled>Todos</button>
+          {% for code, label in schedule_divisions.items() %}
+          <button type="button" class="om-state-reset" data-division="{{ code }}" aria-pressed="false" disabled>{{ label }}</button>
+          {% endfor %}
+        </div>
+        <span id="schedule-division-notice" role="status" hidden></span>
+      </div>
       <div class="schedule-filters" aria-label="Filtros da escala" role="group">
         <div class="schedule-control"><label for="schedule-area">Área</label>
           <select id="schedule-area" disabled><option value="">Todas as áreas</option></select>
@@ -71,6 +82,42 @@
       </footer>
     </section>
     <p id="schedule-legend" class="schedule-legend">A contagem diária soma quem tem jornada regular ou plantão. “Sem registro” indica que o OFS não informou a escala daquele dia.</p>
+    <dialog id="schedule-month-dialog" class="om-treatment-dialog schedule-month-dialog"
+            aria-labelledby="schedule-month-title" aria-describedby="schedule-month-tech">
+      <header class="om-treatment-head">
+        <div>
+          <h2 id="schedule-month-title">Escala mensal</h2>
+          <p id="schedule-month-tech"></p>
+        </div>
+        <button type="button" id="schedule-month-close" class="om-treatment-close" aria-label="Fechar escala mensal" autofocus>×</button>
+      </header>
+      <div class="schedule-month-nav">
+        <button type="button" id="schedule-month-previous" class="om-state-reset" aria-label="Mês anterior">‹</button>
+        <h3 id="schedule-month-period" aria-live="polite"></h3>
+        <button type="button" id="schedule-month-next" class="om-state-reset" aria-label="Próximo mês">›</button>
+      </div>
+      <div class="schedule-month-message" id="schedule-month-message" hidden>
+        <p id="schedule-month-status" role="status"></p>
+        <button type="button" id="schedule-month-retry" class="om-state-reset" hidden>Tentar novamente</button>
+      </div>
+      <section id="schedule-month-calendar" aria-labelledby="schedule-month-period" hidden>
+        <div class="schedule-month-grid schedule-month-weekdays" aria-hidden="true">
+          <span>Dom</span><span>Seg</span><span>Ter</span><span>Qua</span><span>Qui</span><span>Sex</span><span>Sáb</span>
+        </div>
+        <div class="schedule-month-grid" id="schedule-month-days"></div>
+        <ul class="schedule-month-legend" aria-label="Legenda">
+          <li><span class="schedule-month-key" data-kind="working"></span>Jornada</li>
+          <li><span class="schedule-month-key" data-kind="on-call"></span>Plantão</li>
+          <li><span class="schedule-month-key" data-kind="off"></span>Não trabalha</li>
+          <li><span class="schedule-month-key" data-kind="missing"></span>Sem registro</li>
+          <li><span class="schedule-month-key" data-kind="unknown"></span>Horário indefinido</li>
+        </ul>
+        <div class="schedule-month-detail" aria-live="polite" aria-atomic="true">
+          <h4 id="schedule-month-date"></h4>
+          <div id="schedule-month-shifts"></div>
+        </div>
+      </section>
+    </dialog>
     <noscript><p>Ative o JavaScript para consultar a escala.</p></noscript>
   </main>
   <script defer src="{{ url_for('static', filename='js/ofs_technician_schedule.js') }}"></script>

@@ -1,17 +1,25 @@
 # Escala dos técnicos
 
 O painel apresenta a semana atual e a próxima, de segunda a domingo, para
-os técnicos ativos (`TCV`, `TCP`, `TCW`) da hierarquia OFS já mantida no MySQL.
+os técnicos ativos (`TCV`, `TCP`, `TCW`) de **Casa e Cliente** (`02`) e **Redes**
+(`REDES`). Use **Operação** para consultar as duas equipes ou apenas uma delas.
 Ele exibe jornada regular e plantão separadamente. Uma data ausente na resposta
 aparece como **Sem registro**, e uma jornada explícita `non-working` aparece
 como **Não trabalha**. O painel apresenta horários locais planejados pelo OFS.
 
-A sincronização usa o `GET /calendars` em lote e grava duas semanas por raiz,
-substituindo a versão anterior somente após a coleta terminar. O snapshot mantém
+A sincronização usa a hierarquia de Casa e Cliente mantida no MySQL. Para Redes,
+valida os vínculos de pai e filho diretamente no OFS e consulta os calendários dos
+técnicos confirmados em lotes. O `GET /calendars` abastece a publicação das duas
+semanas para as duas operações na mesma transação. O snapshot mantém
 identificação operacional, área, bucket e horário de jornada. Motivos de ausência
 e comentários do OFS não são armazenados. A tela e o XLSX leem os dados publicados
-no MySQL. O XLSX inclui todos os técnicos que correspondem aos filtros da semana
-selecionada.
+no MySQL. O XLSX inclui a coluna **Operação** e todos os técnicos que correspondem
+aos filtros da semana selecionada.
+
+Clique na linha do técnico para abrir o calendário do mês no OFS. Pelo teclado,
+use Enter ou Espaço com o foco no nome. A visão mensal usa a mesma permissão da
+escala semanal e exibe jornada, plantão e dias sem registro.
+[Calendários na API do OFS](https://docs.oracle.com/en/cloud/saas/field-service/cxfsc/op-rest-ofsccore-v1-calendars-get.html)
 
 **Atualizar escala** inicia uma coleta em segundo plano para as duas semanas.
 O intervalo mínimo é de 10 minutos entre inícios de coletas manuais, compartilhado
@@ -47,6 +55,10 @@ Em instalações existentes, rode `--apply` e `--validate` após o pull e antes 
 reiniciar o painel. O script cria a tabela de controle do intervalo manual e
 preserva as escalas já publicadas. Se o timer já estiver instalado, basta
 reiniciar `ofs-painel.service` após a validação.
+
+Em uma instalação com a tabela de controle já criada, a inclusão de Redes usa
+as tabelas e o timer existentes. Após reiniciar o painel, use **Atualizar escala**
+ou aguarde o próximo disparo do timer para publicar as duas operações.
 
 Em **Gerenciar Perfis**, marque **Visualizar escala dos técnicos** para os perfis
 autorizados. A instalação cadastra a permissão sem vinculá-la a perfis. Usuários

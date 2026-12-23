@@ -4,6 +4,8 @@ from unicodedata import category, normalize
 
 import xlsxwriter
 
+from services.ofs_technician_schedule_service import SCHEDULE_DIVISIONS
+
 
 WEEKDAYS = ("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
 
@@ -36,10 +38,11 @@ def _day_text(day):
     return "\n".join(lines) or ("Sem plantão" if on_call_status == "off" else "Sem registro")
 
 
-def export_schedule(data, *, area="", bucket="", search=""):
+def export_schedule(data, *, division="", area="", bucket="", search=""):
     keyword = _fold(search.strip())
     technicians = [tech for tech in data["technicians"] if (
-        (not area or tech["area"] == area)
+        (not division or tech["division"] == division)
+        and (not area or tech["area"] == area)
         and (not bucket or (tech["bucket_id"] or "unassigned") == bucket)
         and (not keyword or keyword in _fold(f"{tech['name']} {tech['id']}"))
     )]
@@ -52,16 +55,17 @@ def export_schedule(data, *, area="", bucket="", search=""):
         sheet = workbook.add_worksheet("Escala semanal")
         header_format = workbook.add_format({"bold": True, "bg_color": "#E8F1FA", "valign": "vcenter"})
         row_format = workbook.add_format({"text_wrap": True, "valign": "vcenter"})
-        headers = ["Técnico", "ID do técnico", "Área", "Bucket"]
+        headers = ["Técnico", "ID do técnico", "Área", "Bucket", "Operação"]
         headers.extend(f"{label} {date.fromisoformat(day):%d/%m/%Y}" for label, day in zip(WEEKDAYS, data["dates"]))
         sheet.write_row(0, 0, headers, header_format)
         sheet.set_row(0, 22)
         sheet.set_column(0, 0, 33)
         sheet.set_column(1, 1, 16)
         sheet.set_column(2, 3, 26)
-        sheet.set_column(4, 10, 31)
+        sheet.set_column(4, 4, 19)
+        sheet.set_column(5, 11, 31)
         for index, tech in enumerate(technicians, start=1):
-            sheet.write_row(index, 0, [tech["name"], tech["id"], tech["area"], tech["bucket"],
+            sheet.write_row(index, 0, [tech["name"], tech["id"], tech["area"], tech["bucket"], SCHEDULE_DIVISIONS[tech["division"]],
                                        *map(_day_text, tech["days"])], row_format)
         sheet.autofilter(0, 0, len(technicians), len(headers) - 1)
         sheet.freeze_panes(1, 2)
