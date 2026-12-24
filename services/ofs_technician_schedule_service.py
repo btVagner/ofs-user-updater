@@ -4,7 +4,8 @@ import json
 import re
 from calendar import monthrange
 from collections import deque
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import date, timedelta, timezone
 from math import ceil
 from urllib.parse import quote
@@ -12,7 +13,7 @@ from urllib.parse import quote
 from ofs.config import DEFAULT_OFS_ROOT_RESOURCE_ID
 from services.ofs_operational_monitor_service import _area_for
 from services.ofs_technician_operational_service import (
-    OFSOperationalAPI, TECHNICIAN_RESOURCE_TYPES, operational_today,
+    OFSOperationalAPI, OperationalAPIError, TECHNICIAN_RESOURCE_TYPES, operational_today,
 )
 
 
@@ -27,6 +28,8 @@ MANUAL_INTERVAL_SECONDS = 10 * 60
 PAGE_SIZE = 100
 MAX_PAGES = 1000
 CALENDAR_RESOURCE_BATCH_SIZE = 30
+WEEK_SNAPSHOT = ("ofs_technician_schedule_snapshot", "week_start")
+MONTH_SNAPSHOT = ("ofs_technician_schedule_month_snapshot", "month_start")
 
 
 class ScheduleError(RuntimeError):
@@ -50,6 +53,17 @@ def monday(day):
 
 def week_dates(start):
     return [(start + timedelta(days=offset)).isoformat() for offset in range(7)]
+
+
+def month_dates(month):
+    return [date(month.year, month.month, day).isoformat()
+            for day in range(1, monthrange(month.year, month.month)[1] + 1)]
+
+
+def parse_month(value):
+    if not isinstance(value, str) or len(value) != 7:
+        raise ValueError("Informe o mês no formato AAAA-MM.")
+    return date.fromisoformat(f"{value}-01")
 
 
 def _text(value):
@@ -143,6 +157,13 @@ def _planned_day(item):
     return {"regular": regular, "on_call": on_call} if regular or on_call else None
 
 
+def _resource_batches(resource_ids):
+    if any(not resource_id or "," in resource_id for resource_id in resource_ids):
+        raise ScheduleError("Identificador de técnico incompatível com a consulta de calendários em lote.")
+    return [resource_ids[index:index + CALENDAR_RESOURCE_BATCH_SIZE]
+            for index in range(0, len(resource_ids), CALENDAR_RESOURCE_BATCH_SIZE)]
+
+
 def _network_hierarchy(api):
     """Follow direct parent links. OFS also returns unrelated resources for the REDES branch."""
     root = {"resource_id": REDES_ROOT, "resource_name": SCHEDULE_DIVISIONS[REDES_ROOT], "resource_type": "GR"}
@@ -200,11 +221,7 @@ def collect_weeks(api, root, start, hierarchy):
     batches = [(root,)]
     include_children = "all"
     if root == REDES_ROOT:
-        resource_ids = list(roster)
-        if any("," in resource_id for resource_id in resource_ids):
-            raise ScheduleError("O OFS retornou um identificador de técnico incompatível com a consulta de calendários em lote.")
-        batches = [resource_ids[index:index + CALENDAR_RESOURCE_BATCH_SIZE]
-                   for index in range(0, len(resource_ids), CALENDAR_RESOURCE_BATCH_SIZE)]
+        batches = _resource_batches(list(roster))
         include_children = "none"
     for batch in batches:
         for resource_id, work_date, item in _calendar_items(api, batch, dates, include_children=include_children):
@@ -240,11 +257,48 @@ def read_monthly_schedule(resource_id, month, *, connection_factory=_connection,
             if not published or not any(row["id"] == resource_id for row in json.loads(published["payload_json"])):
                 return None
 
-    dates = {date(month.year, month.month, day).isoformat(): None
-             for day in range(1, monthrange(month.year, month.month)[1] + 1)}
+    dates = dict.fromkeys(month_dates(month))
     for _, work_date, item in _calendar_items(api_factory(), (resource_id,), dates, include_children="none"):
         dates[work_date] = _planned_day(item)
     return dates
+
+
+def collect_month_schedule(month, technicians, *, api_factory=OFSOperationalAPI, on_progress=None):
+    """Read a month for the published roster without modifying the weekly snapshot."""
+    dates = month_dates(month)
+    positions = {day: index for index, day in enumerate(dates)}
+    roster = {tech["id"]: {**tech, "days": [None] * len(dates)} for tech in technicians}
+    if not roster or len(roster) != len(technicians):
+        raise ScheduleError("A escala publicada está vazia ou contém técnicos duplicados.")
+    batches = _resource_batches(list(roster))
+
+    def collect(api, batch):
+        try:
+            return ([(resource_id, positions[work_date], _planned_day(item))
+                     for resource_id, work_date, item in _calendar_items(api, batch, positions, include_children="none")], [])
+        except OperationalAPIError as exc:
+            if exc.status_code != 404:
+                raise
+            # A removed resource makes OFS reject its entire batch.
+            if len(batch) == 1:
+                return [], batch
+            split = len(batch) // 2
+            first_entries, first_missing = collect(api, batch[:split])
+            last_entries, last_missing = collect(api, batch[split:])
+            return first_entries + last_entries, first_missing + last_missing
+
+    def collect_batch(batch):
+        return collect(api_factory(), batch)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for index, (entries, unavailable) in enumerate(executor.map(collect_batch, batches), start=1):
+            for resource_id, day, planned in entries:
+                roster[resource_id]["days"][day] = planned
+            for resource_id in unavailable:
+                roster[resource_id]["calendar_unavailable"] = True
+            if on_progress:
+                on_progress(index, len(batches))
+    return {"dates": dates, "technicians": list(roster.values())}
 
 
 def _manual_refresh_gate(cur):
@@ -260,12 +314,13 @@ def _manual_refresh_gate(cur):
     return now, max(0, remaining)
 
 
-def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalAPI, today=None, on_manual_started=None):
-    start = monday(today or operational_today())
+@contextmanager
+def _schedule_update(connection_factory, start, on_manual_started):
     with closing(connection_factory()) as conn, closing(conn.cursor(dictionary=True)) as cur:
         cur.execute("SELECT GET_LOCK(%s, 0) AS acquired", (LOCK_NAME,))
         if cur.fetchone()["acquired"] != 1:
-            return None
+            yield None
+            return
         try:
             if on_manual_started is not None:
                 started_at, remaining = _manual_refresh_gate(cur)
@@ -275,34 +330,7 @@ def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalA
                             (started_at,))
                 conn.commit()
                 on_manual_started(start, _utc_timestamp(started_at))
-            cur.execute("""
-                SELECT resource_id, parent_resource_id, resource_name, resource_type, status
-                FROM ofs_resource_hierarchy WHERE root_resource_id = %s
-            """, (CASA_CLIENTE_ROOT,))
-            hierarchy = {row["resource_id"]: row for row in cur.fetchall()}
-            conn.commit()
-            api = api_factory()
-            home_weeks = collect_weeks(api, CASA_CLIENTE_ROOT, start, hierarchy)
-            network_hierarchy = _network_hierarchy(api)
-            network_weeks = collect_weeks(api, REDES_ROOT, start, network_hierarchy)
-            # A technician who moved to Redes may still be in the local Casa e Cliente hierarchy.
-            home_weeks = {week: [row for row in rows if row["id"] not in network_hierarchy]
-                          for week, rows in home_weeks.items()}
-            by_division = {CASA_CLIENTE_ROOT: home_weeks, REDES_ROOT: network_weeks}
-            cur.execute("SELECT IS_USED_LOCK(%s) = CONNECTION_ID() AS owned", (LOCK_NAME,))
-            if cur.fetchone()["owned"] != 1:
-                raise ScheduleError("A sincronização perdeu o bloqueio antes de publicar.")
-            cur.execute("""
-                DELETE FROM ofs_technician_schedule_snapshot
-                WHERE root_resource_id IN (%s, %s)
-            """, tuple(SCHEDULE_DIVISIONS))
-            cur.executemany("""
-                INSERT INTO ofs_technician_schedule_snapshot (root_resource_id, week_start, payload_json, published_at)
-                VALUES (%s, %s, %s, UTC_TIMESTAMP(6))
-            """, [(root, week, json.dumps(rows, ensure_ascii=False))
-                  for root, weeks in by_division.items() for week, rows in weeks.items()])
-            conn.commit()
-            return sum(len(weeks[start]) for weeks in by_division.values())
+            yield conn, cur
         except Exception:
             conn.rollback()
             raise
@@ -311,39 +339,116 @@ def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalA
             cur.fetchone()
 
 
+def _check_publish_lock(cur):
+    cur.execute("SELECT IS_USED_LOCK(%s) = CONNECTION_ID() AS owned", (LOCK_NAME,))
+    if cur.fetchone()["owned"] != 1:
+        raise ScheduleError("A sincronização perdeu o bloqueio antes de publicar.")
+
+
+def sync_schedule(*, connection_factory=_connection, api_factory=OFSOperationalAPI, today=None, on_manual_started=None):
+    start = monday(today or operational_today())
+    with _schedule_update(connection_factory, start, on_manual_started) as update:
+        if update is None:
+            return None
+        conn, cur = update
+        cur.execute("""
+            SELECT resource_id, parent_resource_id, resource_name, resource_type, status
+            FROM ofs_resource_hierarchy WHERE root_resource_id = %s
+        """, (CASA_CLIENTE_ROOT,))
+        hierarchy = {row["resource_id"]: row for row in cur.fetchall()}
+        conn.commit()
+        api = api_factory()
+        home_weeks = collect_weeks(api, CASA_CLIENTE_ROOT, start, hierarchy)
+        network_hierarchy = _network_hierarchy(api)
+        network_weeks = collect_weeks(api, REDES_ROOT, start, network_hierarchy)
+        # A technician who moved to Redes may still be in the local Casa e Cliente hierarchy.
+        home_weeks = {week: [row for row in rows if row["id"] not in network_hierarchy]
+                      for week, rows in home_weeks.items()}
+        by_division = {CASA_CLIENTE_ROOT: home_weeks, REDES_ROOT: network_weeks}
+        _check_publish_lock(cur)
+        cur.execute("""
+            DELETE FROM ofs_technician_schedule_snapshot
+            WHERE root_resource_id IN (%s, %s)
+        """, tuple(SCHEDULE_DIVISIONS))
+        cur.executemany("""
+            INSERT INTO ofs_technician_schedule_snapshot (root_resource_id, week_start, payload_json, published_at)
+            VALUES (%s, %s, %s, UTC_TIMESTAMP(6))
+        """, [(root, week, json.dumps(rows, ensure_ascii=False))
+              for root, weeks in by_division.items() for week, rows in weeks.items()])
+        conn.commit()
+        return sum(len(weeks[start]) for weeks in by_division.values())
+
+
+def sync_month_schedule(month, *, connection_factory=_connection, api_factory=OFSOperationalAPI, today=None,
+                        on_manual_started=None, on_progress=None):
+    start = month.replace(day=1)
+    with _schedule_update(connection_factory, start, on_manual_started) as update:
+        if update is None:
+            return None
+        conn, cur = update
+        week = monday(today or operational_today())
+        current = read_schedule(week, connection_factory=connection_factory)
+        if not set(SCHEDULE_DIVISIONS).issubset(current["published_divisions"]):
+            raise ScheduleError("Publique a semana atual das duas operações antes de carregar o mês.")
+        monthly = collect_month_schedule(start, current["technicians"], api_factory=api_factory, on_progress=on_progress)
+        rows = monthly["technicians"]
+        _check_publish_lock(cur)
+        cur.execute("""
+            DELETE FROM ofs_technician_schedule_month_snapshot
+            WHERE month_start = %s AND root_resource_id IN (%s, %s)
+        """, (start, *SCHEDULE_DIVISIONS))
+        cur.executemany("""
+            INSERT INTO ofs_technician_schedule_month_snapshot (root_resource_id, month_start, payload_json, published_at)
+            VALUES (%s, %s, %s, UTC_TIMESTAMP(6))
+        """, [(root, start, json.dumps([row for row in rows if row["division"] == root], ensure_ascii=False))
+              for root in SCHEDULE_DIVISIONS])
+        conn.commit()
+        return len(rows)
+
+
 def _utc_timestamp(value):
     return value.replace(tzinfo=timezone.utc).isoformat(timespec="microseconds") if value else None
 
 
-def read_sync_status(week, *, connection_factory=_connection):
+def read_sync_status(start, *, monthly=False, connection_factory=_connection):
+    table, period = MONTH_SNAPSHOT if monthly else WEEK_SNAPSHOT
     with closing(connection_factory()) as conn, closing(conn.cursor(dictionary=True)) as cur:
         # Check the lock before reading the publication so a finishing job cannot
         # appear idle with a snapshot read before its commit.
         cur.execute("SELECT IS_USED_LOCK(%s) IS NOT NULL AS running", (LOCK_NAME,))
         running = bool(cur.fetchone()["running"])
         _, remaining = _manual_refresh_gate(cur)
-        cur.execute("""
-            SELECT MIN(published_at) AS published_at FROM ofs_technician_schedule_snapshot
-            WHERE week_start = %s AND root_resource_id IN (%s, %s)
+        cur.execute(f"""
+            SELECT MIN(published_at) AS published_at FROM {table}
+            WHERE {period} = %s AND root_resource_id IN (%s, %s)
             HAVING COUNT(*) = %s
-        """, (week, *SCHEDULE_DIVISIONS, len(SCHEDULE_DIVISIONS)))
+        """, (start, *SCHEDULE_DIVISIONS, len(SCHEDULE_DIVISIONS)))
         row = cur.fetchone()
     return {"running": running, "remaining_seconds": remaining,
             "published_at": _utc_timestamp(row["published_at"]) if row else None}
 
 
-def read_schedule(week: date, *, connection_factory=_connection):
+def _read_period_snapshot(start, dates, snapshot, connection_factory):
+    table, period = snapshot
     with closing(connection_factory()) as conn, closing(conn.cursor(dictionary=True)) as cur:
-        cur.execute("""
-            SELECT root_resource_id, payload_json, published_at FROM ofs_technician_schedule_snapshot
-            WHERE week_start = %s AND root_resource_id IN (%s, %s)
-        """, (week, *SCHEDULE_DIVISIONS))
+        cur.execute(f"""
+            SELECT root_resource_id, payload_json, published_at FROM {table}
+            WHERE {period} = %s AND root_resource_id IN (%s, %s)
+        """, (start, *SCHEDULE_DIVISIONS))
         snapshots = cur.fetchall()
     technicians = [{**tech, "division": row["root_resource_id"]}
                    for row in snapshots for tech in json.loads(row["payload_json"])]
     return {
-        "dates": week_dates(week),
+        "dates": dates,
         "published_at": _utc_timestamp(min(row["published_at"] for row in snapshots)) if snapshots else None,
         "published_divisions": [row["root_resource_id"] for row in snapshots],
         "technicians": technicians,
     }
+
+
+def read_schedule(week: date, *, connection_factory=_connection):
+    return _read_period_snapshot(week, week_dates(week), WEEK_SNAPSHOT, connection_factory)
+
+
+def read_month_schedule(month: date, *, connection_factory=_connection):
+    return _read_period_snapshot(month.replace(day=1), month_dates(month), MONTH_SNAPSHOT, connection_factory)

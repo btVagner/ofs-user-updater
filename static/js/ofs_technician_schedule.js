@@ -4,6 +4,7 @@
     if (!root) return;
     const get = id => document.getElementById(`schedule-${id}`);
     const week = get('week'), area = get('area'), bucket = get('bucket'), search = get('search');
+    const periodMonth = get('period-month');
     const exportButton = get('export'), refreshButton = get('refresh');
     const monthDialog = get('month-dialog');
     const divisionButtons = [...get('divisions').querySelectorAll('button')];
@@ -13,7 +14,7 @@
     const monthFormat = new Intl.DateTimeFormat('pt-BR', {month: 'long', year: 'numeric', timeZone: 'UTC'});
     const fullDateFormat = new Intl.DateTimeFormat('pt-BR', {dateStyle: 'full', timeZone: 'UTC'});
     let technicians = [], dates = [], today = '', page = 0, request;
-    let division = '', publishedDivisions = [];
+    let division = '', publishedDivisions = [], periodPublished = false;
     let hasExportRows = false, exporting = false, refreshing = false, cooldownUntil = 0, countdown;
     let monthlyTech, month, monthSelection, monthRequest;
     const loadedMonths = new Map();
@@ -86,6 +87,10 @@
         exportButton.disabled = exporting || !available;
     }
 
+    function periodParams() {
+        return week.value === 'month' ? {month: periodMonth.value} : {week: week.value};
+    }
+
     async function download() {
         const feedback = get('export-feedback');
         feedback.hidden = true;
@@ -94,7 +99,7 @@
         try {
             const response = await fetch(root.dataset.exportUrl, {
                 method: 'POST', headers: {'Content-Type': 'application/json', 'X-Schedule-CSRF': root.dataset.refreshCsrf},
-                body: JSON.stringify({week: week.value, division, area: area.value, bucket: bucket.value, search: search.value})
+                body: JSON.stringify({...periodParams(), division, area: area.value, bucket: bucket.value, search: search.value})
             });
             if (!response.ok || response.redirected) {
                 const result = await apiResult(response);
@@ -122,8 +127,10 @@
     function renderRefreshButton() {
         clearTimeout(countdown);
         const remaining = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
-        refreshButton.disabled = refreshing || remaining > 0;
-        refreshButton.textContent = refreshing ? 'Atualizando…' : 'Atualizar escala';
+        const monthly = week.value === 'month';
+        refreshButton.disabled = refreshing || remaining > 0 || (monthly && !periodMonth.value);
+        const action = monthly ? (periodPublished ? 'Atualizar mês' : 'Carregar mês') : 'Atualizar escala';
+        refreshButton.textContent = refreshing ? 'Atualizando…' : action;
         if (!refreshing && remaining) {
             const wait = remaining >= 60 ? `${Math.ceil(remaining / 60)} min` : `${remaining} s`;
             refreshButton.textContent = `Atualizar em ${wait}`;
@@ -144,9 +151,10 @@
         get('feedback-text').textContent = text;
     }
 
-    async function readRefreshStatus(weekStart) {
+    async function readRefreshStatus({week_start, month} = {}) {
         const url = new URL(root.dataset.refreshUrl, window.location.href);
-        if (weekStart) url.searchParams.set('week_start', weekStart);
+        if (week_start) url.searchParams.set('week_start', week_start);
+        if (month) url.searchParams.set('month', month);
         const response = await fetch(url, {headers: {Accept: 'application/json'}});
         const result = await apiResult(response);
         if (!response.ok || !result.ok) throw Error(result.error || 'Não foi possível acompanhar a atualização.');
@@ -161,7 +169,7 @@
             await new Promise(resolve => setTimeout(resolve, 4000));
             let status;
             try {
-                status = await readRefreshStatus(started.week_start);
+                status = await readRefreshStatus(started);
                 failures = 0;
             } catch (error) {
                 if (++failures >= 3) throw error;
@@ -174,12 +182,15 @@
     }
 
     async function refresh() {
+        const {month} = periodParams();
         refreshing = true;
         renderRefreshButton();
         refreshFeedback('Consultando o calendário do OFS. Isso pode levar alguns minutos.', {working: true});
         try {
             const response = await fetch(root.dataset.refreshUrl, {
-                method: 'POST', headers: {Accept: 'application/json', 'X-Schedule-CSRF': root.dataset.refreshCsrf}
+                method: 'POST',
+                headers: {Accept: 'application/json', 'Content-Type': 'application/json', 'X-Schedule-CSRF': root.dataset.refreshCsrf},
+                body: JSON.stringify(month ? {month} : {})
             });
             const result = await apiResult(response);
             if (!response.ok || !result.ok) {
@@ -189,7 +200,7 @@
             setCooldown(result.data.remaining_seconds);
             await waitForPublication(result.data);
             await load();
-            refreshFeedback('Escala atualizada para a semana atual e a próxima.');
+            refreshFeedback(month ? 'Escala mensal publicada.' : 'Escala atualizada para a semana atual e a próxima.');
         } catch (error) {
             refreshFeedback(error instanceof SyntaxError ? 'Não foi possível acompanhar a atualização.' : error.message, {error: true});
         } finally {
@@ -204,6 +215,7 @@
     }
 
     function dayParts(day) {
+        if (day?.unavailable) return [['Indisponível no OFS', 'schedule-missing', 'unknown']];
         const parts = [];
         const regular = day?.regular, onCall = day?.on_call;
         if (regular?.status === 'working') parts.push([hours(regular), 'schedule-hours', 'working']);
@@ -289,8 +301,12 @@
 
     function openMonth(tech) {
         monthlyTech = tech.id;
-        monthSelection = week.value === 'current' && dates.includes(today) ? today : dates[0];
+        monthSelection = week.value !== 'next' && dates.includes(today) ? today : dates[0];
         month = monthSelection.slice(0, 7);
+        if (week.value === 'month') {
+            const days = Object.fromEntries(dates.map((day, index) => [day, technicianDay(tech, index)]));
+            loadedMonths.set(month, {days, today});
+        }
         get('month-tech').textContent = `${tech.name} · ${tech.id}`;
         monthDialog.showModal();
         loadMonth();
@@ -302,6 +318,10 @@
         month = date.toISOString().slice(0, 7);
         monthSelection = null;
         loadMonth();
+    }
+
+    function technicianDay(tech, index) {
+        return tech.calendar_unavailable ? {unavailable: true} : tech.days[index];
     }
 
     function render() {
@@ -319,7 +339,8 @@
         name.scope = 'col';
         header.append(name);
         dates.forEach((day, index) => {
-            const th = element('th', weekdays[index], day === today ? 'schedule-today' : '');
+            const weekday = (calendarDate(day).getUTCDay() + 6) % 7;
+            const th = element('th', weekdays[weekday], day === today ? 'schedule-today' : '');
             th.scope = 'col';
             const working = rows.filter(tech => {
                 const slot = tech.days[index];
@@ -341,7 +362,7 @@
             name.setAttribute('aria-controls', monthDialog.id);
             const operation = divisionButtons.find(option => option.dataset.division === tech.division)?.textContent;
             label.append(name, element('span', [tech.id, operation, tech.bucket].filter(Boolean).join(' · '), 'schedule-resource-details'));
-            row.append(label, ...tech.days.map(dayCell));
+            row.append(label, ...dates.map((_, index) => dayCell(technicianDay(tech, index))));
             row.addEventListener('click', () => {
                 name.focus({preventScroll: true});
                 openMonth(tech);
@@ -370,6 +391,15 @@
         request = controller;
         technicians = [];
         page = 0;
+        const monthly = week.value === 'month';
+        const period = periodParams();
+        const grid = get('grid');
+        const title = get('week-title');
+        get('month-control').hidden = !monthly;
+        title.classList.toggle('schedule-month-heading', monthly);
+        grid.classList.toggle('schedule-month-grid-view', monthly);
+        periodPublished = false;
+        renderRefreshButton();
         setExportAvailable(false);
         get('grid').hidden = get('footer').hidden = true;
         area.disabled = bucket.disabled = search.disabled = get('clear').disabled = true;
@@ -378,9 +408,15 @@
         root.setAttribute('aria-busy', 'true');
         get('update').textContent = 'Carregando a escala…';
         message('');
-        const url = new URL(root.dataset.scheduleUrl, window.location.href);
-        url.searchParams.set('week', week.value);
         try {
+            if (monthly && !period.month) {
+                title.textContent = 'Escala mensal';
+                get('update').textContent = '';
+                message('Selecione um mês.');
+                return;
+            }
+            const url = new URL(root.dataset.scheduleUrl, window.location.href);
+            url.search = new URLSearchParams(period);
             const response = await fetch(url, {headers: {Accept: 'application/json'}, signal: controller.signal});
             if (controller.signal.aborted) return;
             const result = await apiResult(response);
@@ -388,12 +424,18 @@
             if (!response.ok || !result.ok) throw Error(result.error || 'Não foi possível carregar a escala.');
             ({dates} = result.data);
             today = result.today;
-            get('week-title').textContent = `${shortDate(dates[0])} a ${shortDate(dates[6])} de ${dates[6].slice(0, 4)}`;
+            const lastDay = dates.at(-1);
+            title.textContent = monthly ? monthFormat.format(calendarDate(dates[0]))
+                : `${shortDate(dates[0])} a ${shortDate(lastDay)} de ${lastDay.slice(0, 4)}`;
+            grid.style.setProperty('--schedule-days', dates.length);
             if (!result.data.published_at) {
                 get('update').textContent = 'Aguardando sincronização com o OFS';
-                message('A escala desta semana ainda não foi publicada.', true);
+                message(monthly ? 'Este mês ainda não foi carregado. Use Carregar mês para consultar o OFS.'
+                    : 'A escala desta semana ainda não foi publicada.', !monthly);
                 return;
             }
+            periodPublished = true;
+            renderRefreshButton();
             get('update').textContent = `Atualizada em ${new Date(result.data.published_at).toLocaleString('pt-BR', {dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo'})}`;
             technicians = result.data.technicians.sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.id, b.id));
             publishedDivisions = result.data.published_divisions;
@@ -403,7 +445,7 @@
             render();
         } catch (error) {
             if (controller.signal.aborted) return;
-            get('week-title').textContent = 'Escala semanal';
+            title.textContent = monthly ? 'Escala mensal' : 'Escala semanal';
             get('update').textContent = 'Escala indisponível';
             message(error instanceof SyntaxError ? 'Não foi possível carregar a escala. Tente novamente.' : error.message, true);
         } finally {
@@ -412,6 +454,7 @@
     }
 
     week.addEventListener('change', load);
+    periodMonth.addEventListener('change', load);
     get('retry').addEventListener('click', load);
     for (const button of divisionButtons) {
         button.addEventListener('click', () => {

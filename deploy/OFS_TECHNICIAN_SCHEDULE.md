@@ -42,6 +42,17 @@ Com a aplicação rodando, marque **Visualizar escala dos técnicos** em
 Abra **Operações → Escala dos técnicos** ou acesse `http://127.0.0.1:5000/ofs/escala-tecnicos`.
 A sincronização local pode ser iniciada pelo botão **Atualizar escala** ou pelo `--sync`.
 
+### Exportação mensal pelo terminal
+
+O comando consulta o calendário do mês para o cadastro de técnicos da escala
+publicada na semana atual. O XLSX inclui as duas operações e é salvo em
+`instance/exports`, salvo se `--output` indicar outro caminho. Use
+`--division 02` ou `--division REDES` para selecionar uma operação.
+
+```powershell
+.\venv\Scripts\python.exe tools/ofs_technician_schedule.py --export-month 2026-12
+```
+
 ### Servidor Linux
 
 No diretório do projeto e no banco alvo confirmado:
@@ -81,3 +92,16 @@ A coleta inicial deve terminar com `Escala publicada`. Depois, confirme o menu
 em **Operações**, a troca de semana e o atalho **Ver escala** em uma sessão com
 permissão. A unit de coleta é `oneshot` e retorna a inativa quando termina.
 O timer pode ser conferido com `systemctl list-timers ofs-technician-schedule.timer`.
+
+## Consultar um mês na tela
+
+Após aplicar e validar as tabelas, selecione **Mês** em **Período** e escolha
+o mês desejado. **Carregar mês** usa o cadastro publicado da semana atual e
+consulta os calendários desse mês no OFS. A visão mensal usa a mesma permissão e
+o mesmo intervalo da coleta manual semanal. O timer continua atualizando as semanas.
+
+Uma carga a partir do terminal também publica o mês na tela:
+
+```bash
+venv/bin/python tools/ofs_technician_schedule.py --publish-month 2026-12
+```

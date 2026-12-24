@@ -12,7 +12,7 @@
     <header class="om-header">
       <div>
         <h1>Escala dos técnicos</h1>
-        <p>Jornada prevista no OFS, de segunda a domingo. Horários locais de cada técnico.</p>
+        <p>Jornada prevista no OFS por semana ou por mês. Horários locais de cada técnico.</p>
       </div>
     </header>
 
@@ -23,11 +23,17 @@
           <p id="schedule-update" role="status">Carregando a escala…</p>
         </div>
         <div class="schedule-toolbar-actions">
-          <div class="schedule-control"><label for="schedule-week">Semana</label>
+          <div class="schedule-control"><label for="schedule-week">Período</label>
             <select id="schedule-week">
               <option value="current">Semana atual</option>
               <option value="next">Próxima semana</option>
+              <option value="month"{% if schedule_month_selected %} selected{% endif %}>Mês</option>
             </select>
+          </div>
+          <div id="schedule-month-control"{% if not schedule_month_selected %} hidden{% endif %}>
+            <div class="schedule-control"><label for="schedule-period-month">Mês</label>
+              <input type="month" id="schedule-period-month" value="{{ schedule_month }}" required>
+            </div>
           </div>
           <div class="om-actions">
             <button type="button" class="om-secondary" id="schedule-export" disabled>Exportar XLSX</button>
@@ -66,7 +72,7 @@
         <p id="schedule-message-text"></p>
         <button type="button" class="om-state-reset" id="schedule-retry" hidden>Tentar novamente</button>
       </div>
-      <div id="schedule-grid" class="om-table-scroll schedule-grid" role="region" tabindex="0" aria-label="Escala semanal por técnico" hidden>
+      <div id="schedule-grid" class="om-table-scroll schedule-grid" role="region" tabindex="0" aria-label="Escala por técnico" hidden>
         <table aria-labelledby="schedule-week-title" aria-describedby="schedule-legend">
           <thead id="schedule-head"></thead>
           <tbody id="schedule-rows"></tbody>

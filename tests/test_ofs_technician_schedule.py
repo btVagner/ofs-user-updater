@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 
 from routes import ofs_technician_schedule_routes as routes
 from services import ofs_technician_schedule_service as schedule
+from services.ofs_technician_schedule_export import export_schedule
 
 
 MONDAY = date(2026, 12, 21)
@@ -109,6 +110,31 @@ def test_monthly_calendar_accepts_a_published_technician_from_redes():
 
     assert days["2026-12-21"]["regular"]["status"] == "off"
     assert api.calls[0]["resources"] == "R1"
+
+
+def test_monthly_export_collection_keeps_other_technicians_when_one_calendar_is_missing():
+    class PartialCalendarAPI:
+        def _request(self, method, path, *, params):
+            assert params["dateFrom"] == "2026-12-01" and params["dateTo"] == "2026-12-31"
+            assert params["includeChildren"] == "none"
+            if "R2" in params["resources"]:
+                raise schedule.OperationalAPIError("Recurso indisponível", status_code=404)
+            return {"items": [{"resourceId": "R1", "date": "2026-12-31", "regular": {"recordType": "non-working"}}]}
+
+    technicians = [{"id": resource_id, "name": resource_id, "division": "REDES", "area": "MG",
+                    "bucket": "Centro", "bucket_id": "B1", "days": [None] * 7} for resource_id in ("R1", "R2")]
+    result = schedule.collect_month_schedule(date(2026, 12, 1), technicians, api_factory=PartialCalendarAPI)
+    assert len(result["dates"]) == 31
+    first, missing = result["technicians"]
+    assert first["days"][-1]["regular"] == {"status": "off"}
+    assert missing["calendar_unavailable"] is True and missing["days"] == [None] * 31
+    assert len(technicians[0]["days"]) == 7
+    workbook = load_workbook(export_schedule(result))
+    assert workbook.active.title == "Escala mensal"
+    assert workbook.active["F1"].value == "Ter 01/12/2026"
+    assert workbook.active["AJ1"].value == "Qui 31/12/2026"
+    assert workbook.active["AJ2"].value == "Não trabalha"
+    assert workbook.active["AJ3"].value == "Indisponível no OFS"
 
 
 def test_redes_hierarchy_and_calendar_only_use_verified_parent_links():
@@ -281,6 +307,57 @@ def test_manual_refresh_checks_permission_csrf_and_cooldown(monkeypatch, schedul
     assert rejected.json["remaining_seconds"] == 528
     assert client.post(refresh, headers=headers).status_code == 409
     assert client.post(refresh, headers=headers).status_code == 202
+
+
+def test_month_period_reads_exports_and_refreshes_the_same_month(monkeypatch, schedule_client):
+    client = schedule_client
+    page = "/ofs/escala-tecnicos"
+    month = date(2026, 12, 1)
+    read = MagicMock(return_value={
+        "dates": schedule.month_dates(month), "published_at": "published", "published_divisions": ["02", "REDES"],
+        "technicians": [{"id": "R1", "name": "Técnico", "division": "REDES", "area": "MG",
+                         "bucket": "Centro", "bucket_id": "RB", "days": [None] * 31}],
+    })
+    monkeypatch.setattr(routes, "read_month_schedule", read)
+    sync = MagicMock(return_value={"month": "2026-12", "started_at": "started"})
+    monkeypatch.setattr(routes, "_start_sync", sync)
+    status = MagicMock(return_value={"running": False, "published_at": "monthly"})
+    monkeypatch.setattr(routes, "read_sync_status", status)
+    client.get(page + "?month=2026-12")
+    with client.session_transaction() as session:
+        headers = {"X-Schedule-CSRF": session["technician_schedule_csrf"]}
+
+    assert client.get(page + "/data?month=2026-13").status_code == 400
+    result = client.get(page + "/data?month=2026-12")
+    assert result.status_code == 200 and len(result.json["data"]["dates"]) == 31
+    download = client.post(page + "/exportar.xlsx", json={"month": "2026-12", "division": "REDES"}, headers=headers)
+    assert download.status_code == 200 and "escala-tecnicos-2026-12.xlsx" in download.headers["Content-Disposition"]
+    assert load_workbook(BytesIO(download.data)).active["AJ1"].value == "Qui 31/12/2026"
+    assert client.post(page + "/refresh", json={"month": "2026-13"}, headers=headers).status_code == 400
+    assert client.post(page + "/refresh", json={"month": "2026-12"}, headers=headers).status_code == 202
+    assert sync.call_args.args[1] == month
+    assert client.get(page + "/refresh?month=2026-12").json["data"]["published_at"] == "monthly"
+    status.assert_called_once_with(month, monthly=True)
+    assert read.call_count == 2 and all(call.args == (month,) for call in read.call_args_list)
+
+
+def test_publish_month_only_replaces_the_selected_month(monkeypatch):
+    conn = MagicMock()
+    cursor = conn.cursor.return_value
+    cursor.fetchone.side_effect = [{"acquired": 1}, {"owned": 1}, (1,)]
+    rows = [{"id": "T1", "division": "02"}, {"id": "R1", "division": "REDES"}]
+    monkeypatch.setattr(schedule, "read_schedule", lambda *args, **kwargs: {
+        "published_divisions": ["02", "REDES"], "technicians": rows,
+    })
+    monkeypatch.setattr(schedule, "collect_month_schedule", lambda *args, **kwargs: {"technicians": rows})
+
+    month = date(2026, 12, 1)
+    assert schedule.sync_month_schedule(month, connection_factory=lambda: conn, today=MONDAY) == 2
+    deletion = next(call for call in cursor.execute.call_args_list if "DELETE" in call.args[0])
+    assert "ofs_technician_schedule_month_snapshot" in deletion.args[0]
+    assert deletion.args[1] == (month, "02", "REDES")
+    assert [row[:2] for row in cursor.executemany.call_args.args[1]] == [("02", month), ("REDES", month)]
+    conn.commit.assert_called_once()
 
 
 def test_manual_cooldown_is_checked_under_the_sync_lock_before_calling_ofs():

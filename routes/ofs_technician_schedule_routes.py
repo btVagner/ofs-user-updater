@@ -9,16 +9,22 @@ from flask import current_app, jsonify, make_response, render_template, request,
 from core.auth import login_required, perm_required
 from services.ofs_technician_operational_service import OperationalAPIError, operational_today, sanitize_operational_error
 from services.ofs_technician_schedule_service import (
-    MANUAL_INTERVAL_SECONDS, PERMISSION, SCHEDULE_DIVISIONS, ScheduleCooldown, monday, read_monthly_schedule, read_schedule,
-    read_sync_status, sync_schedule,
+    MANUAL_INTERVAL_SECONDS, PERMISSION, SCHEDULE_DIVISIONS, ScheduleCooldown, monday, parse_month, read_month_schedule,
+    read_monthly_schedule, read_schedule, read_sync_status, sync_month_schedule, sync_schedule,
 )
 from services.ofs_technician_schedule_export import export_schedule
 
 
-def _requested_week(today, week):
+def _requested_period(today, args):
+    if "month" in args:
+        try:
+            return parse_month(args["month"]), read_month_schedule
+        except ValueError as exc:
+            raise ValueError("Selecione um mês válido.") from exc
+    week = args.get("week", "current")
     if week not in ("current", "next"):
-        return None
-    return monday(today) + timedelta(days=7 if week == "next" else 0)
+        raise ValueError("Selecione a semana atual ou a próxima.")
+    return monday(today) + timedelta(days=7 if week == "next" else 0), read_schedule
 
 
 def _no_store(response):
@@ -32,16 +38,22 @@ def _valid_csrf():
     return bool(expected and hmac.compare_digest(expected, supplied))
 
 
-def _start_sync(logger):
+def _start_sync(logger, month=None):
     started = Future()
 
-    def mark_started(week, timestamp):
-        started.set_result({"week_start": week.isoformat(), "started_at": timestamp,
-                            "remaining_seconds": MANUAL_INTERVAL_SECONDS})
+    def mark_started(start, timestamp):
+        data = {"started_at": timestamp, "remaining_seconds": MANUAL_INTERVAL_SECONDS}
+        if month is None:
+            data["week_start"] = start.isoformat()
+        else:
+            data["month"] = f"{start:%Y-%m}"
+        started.set_result(data)
 
     def run():
         try:
-            if sync_schedule(on_manual_started=mark_started) is None:
+            count = (sync_month_schedule(month, on_manual_started=mark_started) if month is not None
+                     else sync_schedule(on_manual_started=mark_started))
+            if count is None:
                 started.set_result(None)
         except ScheduleCooldown as exc:
             started.set_exception(exc)
@@ -61,7 +73,15 @@ def init_app(app):
     def ofs_technician_schedule_page():
         if "technician_schedule_csrf" not in session:
             session["technician_schedule_csrf"] = secrets.token_urlsafe(32)
-        return _no_store(make_response(render_template("ofs_technician_schedule.html", schedule_divisions=SCHEDULE_DIVISIONS)))
+        default_month = operational_today().isoformat()[:7]
+        try:
+            selected_month = parse_month(request.args.get("month")).isoformat()[:7]
+        except ValueError:
+            selected_month = None
+        return _no_store(make_response(render_template(
+            "ofs_technician_schedule.html", schedule_divisions=SCHEDULE_DIVISIONS,
+            schedule_month=selected_month or default_month, schedule_month_selected=bool(selected_month),
+        )))
 
     @app.get("/ofs/escala-tecnicos/data")
     @login_required
@@ -69,11 +89,12 @@ def init_app(app):
         if PERMISSION not in (session.get("permissoes") or []):
             return jsonify(ok=False, error="Você não tem permissão para ver a escala."), 403
         today = operational_today()
-        start = _requested_week(today, request.args.get("week", "current"))
-        if start is None:
-            return jsonify(ok=False, error="Selecione a semana atual ou a próxima."), 400
         try:
-            response = jsonify(ok=True, data=read_schedule(start), today=today.isoformat())
+            start, reader = _requested_period(today, request.args)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+        try:
+            response = jsonify(ok=True, data=reader(start), today=today.isoformat())
         except Exception:
             current_app.logger.exception("Falha ao consultar a escala de técnicos no MySQL.")
             return jsonify(ok=False, error="Não foi possível carregar a escala. Tente novamente."), 503
@@ -90,7 +111,7 @@ def init_app(app):
         today = operational_today()
         value = request.args.get("month", today.isoformat()[:7])
         try:
-            month = date.fromisoformat(f"{value}-01")
+            month = parse_month(value)
         except ValueError:
             return jsonify(ok=False, error="Mês inválido."), 400
         try:
@@ -123,11 +144,12 @@ def init_app(app):
             return jsonify(ok=False, error="Filtros de exportação inválidos."), 400
         if division and division not in SCHEDULE_DIVISIONS:
             return jsonify(ok=False, error="Selecione uma operação válida."), 400
-        start = _requested_week(operational_today(), filters.get("week", "current"))
-        if start is None:
-            return jsonify(ok=False, error="Selecione a semana atual ou a próxima."), 400
         try:
-            data = read_schedule(start)
+            start, reader = _requested_period(operational_today(), filters)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+        try:
+            data = reader(start)
             if not data["published_at"] or (division and division not in data["published_divisions"]):
                 return jsonify(ok=False, error="A escala solicitada ainda não foi publicada."), 404
             output = export_schedule(data, division=division, area=area, bucket=bucket, search=search)
@@ -136,8 +158,9 @@ def init_app(app):
         except Exception:
             current_app.logger.exception("Falha ao exportar a escala de técnicos.")
             return jsonify(ok=False, error="Não foi possível exportar a escala. Tente novamente."), 503
+        label = f"{start:%Y-%m}" if "month" in filters else start.isoformat()
         return _no_store(send_file(output, as_attachment=True,
-                                   download_name=f"escala-tecnicos-{start.isoformat()}.xlsx",
+                                   download_name=f"escala-tecnicos-{label}.xlsx",
                                    mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
 
     @app.post("/ofs/escala-tecnicos/refresh")
@@ -147,8 +170,15 @@ def init_app(app):
             return jsonify(ok=False, error="Você não tem permissão para atualizar a escala."), 403
         if not _valid_csrf():
             return jsonify(ok=False, error="Recarregue a página para atualizar sua sessão."), 403
+        body = request.get_json(silent=True)
+        if body is not None and not isinstance(body, dict):
+            return jsonify(ok=False, error="Período inválido."), 400
         try:
-            started = _start_sync(current_app.logger)
+            month = parse_month(body["month"]) if body and "month" in body else None
+        except ValueError:
+            return jsonify(ok=False, error="Selecione um mês válido."), 400
+        try:
+            started = _start_sync(current_app.logger, month)
         except ScheduleCooldown as exc:
             response = jsonify(ok=False, error=str(exc), remaining_seconds=exc.seconds)
             response.headers["Retry-After"] = str(exc.seconds)
@@ -166,15 +196,19 @@ def init_app(app):
     def ofs_technician_schedule_refresh_status():
         if PERMISSION not in (session.get("permissoes") or []):
             return jsonify(ok=False, error="Você não tem permissão para ver a escala."), 403
+        month = request.args.get("month")
         value = request.args.get("week_start")
         try:
-            start = date.fromisoformat(value) if value else monday(operational_today())
+            if month is not None:
+                start = parse_month(month)
+            else:
+                start = date.fromisoformat(value) if value else monday(operational_today())
+                if start.weekday() != 0:
+                    raise ValueError("Semana inválida.")
         except ValueError:
-            return jsonify(ok=False, error="Semana inválida."), 400
-        if start.weekday() != 0:
-            return jsonify(ok=False, error="Semana inválida."), 400
+            return jsonify(ok=False, error="Período inválido."), 400
         try:
-            return _no_store(jsonify(ok=True, data=read_sync_status(start)))
+            return _no_store(jsonify(ok=True, data=read_sync_status(start, monthly=month is not None)))
         except Exception:
             current_app.logger.exception("Falha ao acompanhar a atualização da escala.")
             return jsonify(ok=False, error="Não foi possível acompanhar a atualização."), 503

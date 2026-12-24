@@ -51,22 +51,25 @@ def export_schedule(data, *, division="", area="", bucket="", search=""):
     technicians.sort(key=lambda tech: (_fold(tech["name"]), _fold(tech["id"])))
 
     output = BytesIO()
+    dates = [date.fromisoformat(day) for day in data["dates"]]
     with xlsxwriter.Workbook(output, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False}) as workbook:
-        sheet = workbook.add_worksheet("Escala semanal")
+        sheet = workbook.add_worksheet("Escala mensal" if len(dates) > 7 else "Escala semanal")
         header_format = workbook.add_format({"bold": True, "bg_color": "#E8F1FA", "valign": "vcenter"})
         row_format = workbook.add_format({"text_wrap": True, "valign": "vcenter"})
         headers = ["Técnico", "ID do técnico", "Área", "Bucket", "Operação"]
-        headers.extend(f"{label} {date.fromisoformat(day):%d/%m/%Y}" for label, day in zip(WEEKDAYS, data["dates"]))
+        headers.extend(f"{WEEKDAYS[day.weekday()]} {day:%d/%m/%Y}" for day in dates)
         sheet.write_row(0, 0, headers, header_format)
         sheet.set_row(0, 22)
         sheet.set_column(0, 0, 33)
         sheet.set_column(1, 1, 16)
         sheet.set_column(2, 3, 26)
         sheet.set_column(4, 4, 19)
-        sheet.set_column(5, 11, 31)
+        sheet.set_column(5, len(headers) - 1, 31)
         for index, tech in enumerate(technicians, start=1):
+            days = (["Indisponível no OFS"] * len(dates) if tech.get("calendar_unavailable")
+                    else list(map(_day_text, tech["days"])))
             sheet.write_row(index, 0, [tech["name"], tech["id"], tech["area"], tech["bucket"], SCHEDULE_DIVISIONS[tech["division"]],
-                                       *map(_day_text, tech["days"])], row_format)
+                                       *days], row_format)
         sheet.autofilter(0, 0, len(technicians), len(headers) - 1)
         sheet.freeze_panes(1, 2)
     output.seek(0)

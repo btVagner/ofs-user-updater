@@ -38,6 +38,8 @@
 .schedule-filters button { min-height: 42px; }
 .schedule-toolbar select { min-width: 145px; }
 .schedule-card table { table-layout: fixed; min-width: 990px; }
+.schedule-month-grid-view table { min-width: calc(224px + var(--schedule-days) * 126px); }
+.schedule-card .schedule-month-heading::first-letter { text-transform: uppercase; }
 .schedule-card thead th:first-child { width: 224px; z-index: 3; }
 .schedule-card th:first-child { position: sticky; left: 0; }
 .schedule-card tbody th {
